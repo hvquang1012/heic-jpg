@@ -23,11 +23,20 @@ export async function decode(file, { thumb = false } = {}) {
   return createImageBitmap(new ImageData(new Uint8ClampedArray(res.data), res.width, res.height));
 }
 
+class Canvas2D {
+  constructor(w, h) {
+    this.canvas = document.createElement('canvas');
+    this.canvas.width = this.width = w;
+    this.canvas.height = this.height = h;
+    this.ctx = this.canvas.getContext('2d');
+    this.ctx.imageSmoothingEnabled = true;
+    this.ctx.imageSmoothingQuality = 'high';
+  }
+}
+
 function targetSize(w, h, resize) {
-  if (!resize || resize.mode === 'none' || !(resize.value > 0)) return [w, h];
-  let s = 1;
-  if (resize.mode === 'percent') s = resize.value / 100;
-  else s = Math.min(1, resize.value / Math.max(w, h)); // cạnh dài tối đa, không phóng to
+  if (!resize || !(resize.value > 0)) return [w, h];
+  const s = resize.mode === 'percent' ? resize.value / 100 : Math.min(1, resize.value / Math.max(w, h)); // 'long': cạnh dài tối đa, không phóng to
   return [Math.max(1, Math.round(w * s)), Math.max(1, Math.round(h * s))];
 }
 
@@ -42,17 +51,6 @@ function scaleDown(src, w, h) {
   const out = new Canvas2D(w, h);
   out.ctx.drawImage(cur, 0, 0, w, h);
   return out.canvas;
-}
-
-class Canvas2D {
-  constructor(w, h) {
-    this.canvas = document.createElement('canvas');
-    this.canvas.width = this.width = w;
-    this.canvas.height = this.height = h;
-    this.ctx = this.canvas.getContext('2d');
-    this.ctx.imageSmoothingEnabled = true;
-    this.ctx.imageSmoothingQuality = 'high';
-  }
 }
 
 // Watermark: logo Minh Đức (xanh / trắng / tự động theo nền), logo tự tải lên, hoặc chữ.
@@ -110,7 +108,7 @@ function brightness(ctx, x, y, bw, bh) {
 export function render(bitmap, opts = {}) {
   const rot = ((opts.rotate || 0) % 360 + 360) % 360;
   const [tw, th] = targetSize(bitmap.width, bitmap.height, opts.resize);
-  let src = tw < bitmap.width ? scaleDown(bitmap, tw, th) : bitmap;
+  const src = tw < bitmap.width ? scaleDown(bitmap, tw, th) : bitmap;
   const swap = rot === 90 || rot === 270;
   const out = new Canvas2D(swap ? th : tw, swap ? tw : th);
   const { ctx } = out;
