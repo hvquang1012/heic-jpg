@@ -2,6 +2,7 @@
 import { Workspace } from './workspace.js';
 import { initWatermark, schedulePreview } from './watermark.js';
 import { initCompare } from './compare.js';
+import { initUnmark } from './unmark/ui.js';
 import { $, $$, store, fireChange } from './util.js';
 
 const PREF = (k) => `heictool:${k}`;
@@ -19,7 +20,7 @@ function persist() {
     if (v !== null) el.type === 'checkbox' ? (el.checked = v === '1') : (el.value = v);
     el.addEventListener('change', () => store.set(PREF(el.id), el.type === 'checkbox' ? (el.checked ? '1' : '0') : el.value));
   }
-  for (const name of ['c-format', 'z-level']) {
+  for (const name of ['c-format', 'z-level', 'u-format']) {
     const v = store.get(PREF(name));
     const el = v && $(`input[name=${name}][value="${v}"]`);
     if (el) el.checked = true;
@@ -65,6 +66,8 @@ function syncUi() {
   $('#c-wm').classList.toggle('disabled', !$('#c-wm-on').checked);
   $('#c-rn').classList.toggle('disabled', !$('#c-rn-on').checked);
   $('#z-quality-row').classList.toggle('hidden', $('input[name=z-level]:checked').value !== 'custom');
+  $('#u-quality-val').textContent = $('#u-quality').value;
+  $('#u-quality').disabled = $('input[name=u-format]:checked').value === 'image/png';
 }
 
 // Chèn token ({stt}, {ten}…) vào ô mẫu tên tại vị trí con trỏ + mẫu tên có sẵn
@@ -96,13 +99,15 @@ function init() {
   initThemeToggle();
   initTabs();
   initCompare();
-  const spaces = Object.fromEntries($$('.workspace').map((el) => [el.dataset.mode, new Workspace(el, el.dataset.mode)]));
+  const spaces = Object.fromEntries($$('.workspace[data-mode]').map((el) => [el.dataset.mode, new Workspace(el, el.dataset.mode)]));
+  const unmark = initUnmark();
   initWatermark(() => spaces.convert.items[0]);
 
-  // Đổi tuỳ chọn → cập nhật giao diện (+ xem trước tên file ở tab Chuyển đổi)
+  // Đổi tuỳ chọn → cập nhật giao diện (+ xem trước tên file ở tab Chuyển đổi / Xoá logo)
   for (const ev of ['input', 'change']) {
     $('#convert-options').addEventListener(ev, () => { syncUi(); spaces.convert.render(); });
     $('#compress-options').addEventListener(ev, syncUi);
+    $('#unmark-options').addEventListener(ev, () => { syncUi(); unmark.render(); });
   }
   initRenameHelpers();
   syncUi();

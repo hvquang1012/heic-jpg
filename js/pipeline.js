@@ -122,7 +122,7 @@ export function render(bitmap, opts = {}) {
 
 // ---------- Pool Web Worker ----------
 // Mỗi worker xử lý 1 việc một lúc; việc thừa xếp hàng chờ.
-function createPool(url, size) {
+export function createPool(url, size) {
   const workers = [];
   const idle = [];
   const waiting = [];

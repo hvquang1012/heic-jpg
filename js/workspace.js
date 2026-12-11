@@ -7,13 +7,13 @@ import { openCompare } from './compare.js';
 import { exportZip, exportPdf } from './export.js';
 import { $, fmtSize, fmtDelta, fmtDuration, fileName, toast } from './util.js';
 
-const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
-const ACCEPT = /\.(heic|heif|dng|jpe?g|png|webp)$/i;
+export const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
+export const ACCEPT = /\.(heic|heif|dng|jpe?g|png|webp)$/i;
 const CONCURRENCY = 3;
 
 // ---------- Thống kê phiên làm việc (hiển thị ở đầu trang) ----------
 const stats = { count: 0, saved: 0, ms: 0 };
-function updateStats(doneItems, ms) {
+export function updateStats(doneItems, ms) {
   stats.count += doneItems.length;
   stats.saved += doneItems.reduce((s, i) => s + Math.max(0, i.file.size - i.out.size), 0);
   stats.ms += ms;
@@ -23,7 +23,7 @@ function updateStats(doneItems, ms) {
 }
 
 // Đọc cả thư mục khi kéo thả (giữ đường dẫn tương đối)
-async function filesFromDrop(dt) {
+export async function filesFromDrop(dt) {
   const entries = [...dt.items].map((i) => i.webkitGetAsEntry?.()).filter(Boolean);
   if (!entries.length) return [...dt.files].map((file) => ({ file, dir: '' }));
   const out = [];

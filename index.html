@@ -28,6 +28,7 @@
       <nav class="tabs" role="tablist">
         <button class="tab active" data-tab="convert" role="tab">Chuyển đổi</button>
         <button class="tab" data-tab="compress" role="tab">Nén ảnh</button>
+        <button class="tab" data-tab="unmark" role="tab">Xoá logo</button>
       </nav>
       <div class="privacy">🔒 Xử lý 100% trên máy</div>
       <button type="button" class="theme-toggle" id="theme-toggle" title="Chuyển sáng / tối" aria-label="Chuyển giao diện sáng / tối">
@@ -220,6 +221,41 @@
       </aside>
 
       <div class="workspace" data-mode="compress"></div>
+    </section>
+
+    <!-- ================= TAB XOÁ LOGO ================= -->
+    <section class="panel" id="tab-unmark">
+      <aside class="options" id="unmark-options">
+        <fieldset>
+          <legend>Logo Gemini ✦</legend>
+          <label class="row">Phiên bản logo
+            <select id="u-profile" data-persist>
+              <option value="auto">Tự động (V2 → V1)</option>
+              <option value="v2">Gemini mới (V2 – 3.5+)</option>
+              <option value="v1">Gemini cũ (V1)</option>
+            </select>
+          </label>
+          <label class="check"><input type="checkbox" id="u-smooth" checked data-persist> Làm mịn viền (ảnh đã nén)</label>
+          <label class="check"><input type="checkbox" id="u-force"> Ép xoá cả loạt (bỏ qua ngưỡng)</label>
+          <p class="hint">Tự nhận diện logo góc phải dưới và khôi phục điểm ảnh gốc bằng reverse alpha blending.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Định dạng xuất</legend>
+          <div class="seg" data-name="u-format">
+            <label><input type="radio" name="u-format" value="image/png" checked><span>PNG</span></label>
+            <label><input type="radio" name="u-format" value="image/jpeg"><span>JPG</span></label>
+            <label><input type="radio" name="u-format" value="image/webp"><span>WEBP</span></label>
+          </div>
+          <label class="row"><span>Chất lượng <output id="u-quality-val">95</output></span>
+            <input type="range" id="u-quality" min="60" max="100" value="95" data-persist>
+          </label>
+          <p class="hint">Mặc định xuất PNG để giữ nguyên vùng ảnh đã khôi phục.</p>
+        </fieldset>
+        <p class="hint">Chỉ dùng cho ảnh/video bạn tự tạo hoặc có quyền. Công cụ chỉ xoá logo hiển thị, không xoá SynthID. EXIF &amp; vị trí GPS luôn được xoá.</p>
+      </aside>
+
+      <div class="workspace" id="unmark-workspace"></div>
     </section>
   </main>
 
