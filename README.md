@@ -69,10 +69,16 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
 - Nút **So sánh**: kéo thanh trượt để xem ảnh gốc và ảnh nén cạnh nhau.
 - Nếu bản nén không nhỏ hơn thì giữ nguyên file gốc.
 
-### Tab “Xoá logo” (Logo Gemini ✦)
-- Tự nhận diện và xoá logo spark ✦ góc phải dưới trên ảnh Gemini (cả bản **V2 / 3.5+** lẫn bản **V1 cũ**) bằng *reverse alpha blending* (khôi phục điểm ảnh gốc, không cần tô tay).
-- Dùng điểm tương quan **NCC** (ngưỡng 0.35) để tự bỏ qua ảnh không phải Gemini (ảnh iPhone, JPG thường không bị thay đổi); có chọn tay phiên bản V2/V1 và nút **Ép xoá** cho ảnh nền quá tương phản.
-- Tuỳ chọn **Làm mịn viền** (mặc định bật) sửa viền mờ trên ảnh đã bị nén/resize lại; nút **So sánh** xem trước/sau; xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`.
+### Tab “Xoá logo” (Gemini ✦ tự động & Tô tay AI)
+- **Tự động (Gemini ✦ – mặc định)**: tự nhận diện và xoá logo spark ✦ góc phải dưới trên ảnh Gemini (cả bản **V2 / 3.5+** lẫn bản **V1 cũ**) bằng *reverse alpha blending* (khôi phục điểm ảnh gốc, không cần tô tay). Dùng điểm tương quan **NCC** (ngưỡng 0.35) để tự bỏ qua ảnh không phải Gemini (ảnh iPhone, JPG thường không bị thay đổi); có chọn tay phiên bản V2/V1, nút **Ép xoá** và tuỳ chọn **Làm mịn viền** (mặc định bật).
+- **Tô tay (AI inpainting – LaMa 512×512)**: bấm nút **Tô tay** ở từng dòng ảnh để xoá logo/chữ bất kỳ bằng AI chạy hoàn toàn trên máy (ưu tiên **WebGPU**, tự rơi về **CPU / WASM** nếu trình duyệt chưa hỗ trợ). Hỗ trợ cọ chỉnh cỡ (phím `[` `]`), tẩy, Hoàn tác / Làm lại (`⌘/Ctrl+Z`, `⇧⌘/Ctrl+Z`), phóng to/kéo (`Space` + kéo, cuộn chuột / pinch), nút nhanh **Chọn góc phải dưới**. Chỉ thay đổi điểm ảnh bên trong vùng tô (feather 4 px), phần ngoài mask giữ nguyên 100%.
+- **Áp mask cho cả loạt**: sau khi tô & áp dụng cho 1 ảnh, mask được lưu theo % kích thước để bấm **Áp mask cho cả loạt** xử lý tuần tự mọi ảnh cùng kích thước trong danh sách.
+- **Model AI & chạy offline hoàn toàn**: lần đầu bấm *Xoá vùng tô*, trình duyệt sẽ hỏi xác nhận tải 1 lần model LaMa (`lama_int4_int8_r4.onnx`, ~37 MB) từ Hugging Face rồi lưu vào Cache Storage để các lần sau dùng offline. Nếu muốn chạy 100% offline ngay từ lần đầu qua `start.command`, tải sẵn file model vào `vendor/models/`:
+  ```bash
+  mkdir -p vendor/models
+  curl -L -o vendor/models/lama_int4_int8_r4.onnx https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx
+  ```
+- Xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`. Luôn bấm **So sánh** kiểm tra kết quả trước khi dùng.
 - Xử lý chạy trong Web Worker; EXIF & GPS luôn bị xoá. *Chỉ dùng cho ảnh bạn tự tạo hoặc có quyền; công cụ chỉ xoá logo hiển thị, không xoá SynthID.*
 
 Tuỳ chọn được ghi nhớ cho lần mở sau.
@@ -95,13 +101,20 @@ js/export.js                xuất ZIP và PDF gộp
 js/unmark/ui.js             tab Xoá logo: nhận file, hàng đợi Worker, so sánh, tải ZIP -clean
 js/unmark/gemini.js         nhận diện NCC, vị trí V1/V2, reverse alpha blending, làm mịn viền
 js/unmark/gemini.worker.js  chạy xoá logo Gemini trong Web Worker
+js/unmark/editor.js         hộp thoại Tô tay: canvas ảnh + mask, cọ/tẩy, zoom/pan, phím tắt
+js/unmark/mask.js           cọ/tẩy, Undo/Redo theo patch, dilate, tách cụm, feather, mask %
+js/unmark/inpaint.js        cắt cụm 512×512 → Worker AI → trộn feather vùng mask, áp cả loạt
+js/unmark/inpaint.worker.js chạy LaMa ONNX 512×512 bằng onnxruntime-web (WebGPU / WASM)
+js/unmark/model-cache.js    tải model LaMa 1 lần có tiến độ, lưu Cache Storage, ưu tiên local
 assets/unmark/              alpha map PNG (bg_48, bg_96, bg_v2_36, bg_v2_96) + LICENSE MIT
-vendor/                     thư viện đóng gói sẵn (chạy offline)
+vendor/                     thư viện đóng gói sẵn (gồm vendor/onnxruntime-web/, chạy offline)
+vendor/models/              (tuỳ chọn, không commit) đặt lama_int4_int8_r4.onnx để chạy offline 100%
 coi-serviceworker.js        bật cross-origin isolation (cần cho LibRaw)
 start.command               mở tool trên macOS
 ```
 
-Thư viện (trong `vendor/`): font Plus Jakarta Sans (OFL-1.1), libheif-js 1.23.2 (LGPL-3.0, giải mã HEIC – bản gốc, không sửa), JSZip 3.10.1 (MIT), jsPDF 2.5.2 (MIT), exifr 7.1.3 (MIT), image-q 4.0.0 (MIT), @jsquash/jpeg 1.6.0, @jsquash/webp 1.5.0, @jsquash/oxipng 2.3.0, wasm-feature-detect 1.9.0 (Apache-2.0), libraw-wasm 1.6.0 (ISC; chứa LibRaw – LGPL-2.1/CDDL-1.0), coi-serviceworker 0.1.7 (MIT, ở gốc repo).
+Thư viện (trong `vendor/`): font Plus Jakarta Sans (OFL-1.1), libheif-js 1.23.2 (LGPL-3.0, giải mã HEIC – bản gốc, không sửa), JSZip 3.10.1 (MIT), jsPDF 2.5.2 (MIT), exifr 7.1.3 (MIT), image-q 4.0.0 (MIT), @jsquash/jpeg 1.6.0, @jsquash/webp 1.5.0, @jsquash/oxipng 2.3.0, wasm-feature-detect 1.9.0 (Apache-2.0), libraw-wasm 1.6.0 (ISC; chứa LibRaw – LGPL-2.1/CDDL-1.0), onnxruntime-web 1.24.3 (MIT, gồm `ort.webgpu.min.mjs` + `ort-wasm-simd-threaded.asyncify.mjs/.wasm`, chạy AI inpainting WebGPU/WASM), coi-serviceworker 0.1.7 (MIT, ở gốc repo).
+Model AI (tải 1 lần vào Cache Storage hoặc đặt vào `vendor/models/`): **LaMa ONNX 512×512** (Apache-2.0 – Suvorov et al., bản ONNX `Carve/LaMa-ONNX` & lượng tử hoá `huggingface.co/othytenk/lama-int4-int8`).
 Alpha map & thuật toán reverse alpha blending: © AllenK (Kwyshell), MIT – `github.com/allenk/GeminiWatermarkTool`; bảng kích thước tham khảo `GargantuaX/gemini-watermark-remover` (MIT, chi tiết trong `assets/unmark/LICENSE`).
 `vendor/jsquash/*/encode.js|optimise.js` được sửa 1 dòng import `wasm-feature-detect` sang đường dẫn tương đối để chạy trong Worker không cần bundler; `oxipng/optimise.js` còn tắt bản đa luồng (bị treo khi trang cross-origin isolated).
 
