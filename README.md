@@ -69,26 +69,40 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
 - Nút **So sánh**: kéo thanh trượt để xem ảnh gốc và ảnh nén cạnh nhau.
 - Nếu bản nén không nhỏ hơn thì giữ nguyên file gốc.
 
+### Tab “Xoá logo” (Logo Gemini ✦)
+- Tự nhận diện và xoá logo spark ✦ góc phải dưới trên ảnh Gemini (cả bản **V2 / 3.5+** lẫn bản **V1 cũ**) bằng *reverse alpha blending* (khôi phục điểm ảnh gốc, không cần tô tay).
+- Dùng điểm tương quan **NCC** (ngưỡng 0.35) để tự bỏ qua ảnh không phải Gemini (ảnh iPhone, JPG thường không bị thay đổi); có chọn tay phiên bản V2/V1 và nút **Ép xoá** cho ảnh nền quá tương phản.
+- Tuỳ chọn **Làm mịn viền** (mặc định bật) sửa viền mờ trên ảnh đã bị nén/resize lại; nút **So sánh** xem trước/sau; xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`.
+- Xử lý chạy trong Web Worker; EXIF & GPS luôn bị xoá. *Chỉ dùng cho ảnh bạn tự tạo hoặc có quyền; công cụ chỉ xoá logo hiển thị, không xoá SynthID.*
+
 Tuỳ chọn được ghi nhớ cho lần mở sau.
 
 ## Cấu trúc
 
 ```
-index.html          giao diện (2 tab)
-styles.css          giao diện sáng/tối theo macOS
-js/main.js          danh sách ảnh, hàng đợi song song, ZIP, PDF, so sánh
-js/pipeline.js      giải mã HEIC/DNG → xoay → resize → watermark → mã hoá; pool Web Worker
-js/heic.worker.js   giải mã HEIC bằng libheif (WASM)
-js/dng.js           đọc DNG: ảnh JPEG nhúng hoặc giải mã RAW bằng LibRaw (WASM)
-js/codec.worker.js  MozJPEG / OxiPNG / libwebp / lượng tử hoá, tìm chất lượng theo SSIM
-js/ssim.js          tính SSIM
-js/rename.js        đổi tên hàng loạt
-vendor/             thư viện đóng gói sẵn (chạy offline)
-coi-serviceworker.js bật cross-origin isolation (cần cho LibRaw)
-start.command       mở tool trên macOS
+index.html                  giao diện (3 tab)
+styles.css                  giao diện sáng/tối theo macOS
+js/main.js                  khởi tạo giao diện, lưu tuỳ chọn, nối module
+js/workspace.js             danh sách ảnh, hàng đợi song song
+js/pipeline.js              giải mã HEIC/DNG → xoay → resize → watermark → mã hoá; pool Web Worker
+js/heic.worker.js           giải mã HEIC bằng libheif (WASM)
+js/dng.js                   đọc DNG: ảnh JPEG nhúng hoặc giải mã RAW bằng LibRaw (WASM)
+js/codec.worker.js          MozJPEG / OxiPNG / libwebp / lượng tử hoá, tìm chất lượng theo SSIM
+js/ssim.js                  tính SSIM
+js/rename.js                đổi tên hàng loạt
+js/compare.js               hộp thoại so sánh trước / sau
+js/export.js                xuất ZIP và PDF gộp
+js/unmark/ui.js             tab Xoá logo: nhận file, hàng đợi Worker, so sánh, tải ZIP -clean
+js/unmark/gemini.js         nhận diện NCC, vị trí V1/V2, reverse alpha blending, làm mịn viền
+js/unmark/gemini.worker.js  chạy xoá logo Gemini trong Web Worker
+assets/unmark/              alpha map PNG (bg_48, bg_96, bg_v2_36, bg_v2_96) + LICENSE MIT
+vendor/                     thư viện đóng gói sẵn (chạy offline)
+coi-serviceworker.js        bật cross-origin isolation (cần cho LibRaw)
+start.command               mở tool trên macOS
 ```
 
 Thư viện (trong `vendor/`): font Plus Jakarta Sans (OFL-1.1), libheif-js 1.23.2 (LGPL-3.0, giải mã HEIC – bản gốc, không sửa), JSZip 3.10.1 (MIT), jsPDF 2.5.2 (MIT), exifr 7.1.3 (MIT), image-q 4.0.0 (MIT), @jsquash/jpeg 1.6.0, @jsquash/webp 1.5.0, @jsquash/oxipng 2.3.0, wasm-feature-detect 1.9.0 (Apache-2.0), libraw-wasm 1.6.0 (ISC; chứa LibRaw – LGPL-2.1/CDDL-1.0), coi-serviceworker 0.1.7 (MIT, ở gốc repo).
+Alpha map & thuật toán reverse alpha blending: © AllenK (Kwyshell), MIT – `github.com/allenk/GeminiWatermarkTool`; bảng kích thước tham khảo `GargantuaX/gemini-watermark-remover` (MIT, chi tiết trong `assets/unmark/LICENSE`).
 `vendor/jsquash/*/encode.js|optimise.js` được sửa 1 dòng import `wasm-feature-detect` sang đường dẫn tương đối để chạy trong Worker không cần bundler; `oxipng/optimise.js` còn tắt bản đa luồng (bị treo khi trang cross-origin isolated).
 
 ## Hướng phát triển bản Premium (bán)

@@ -4,9 +4,10 @@ import { $ } from './util.js';
 
 const canvasToBlob = (canvas, type) => new Promise((r) => canvas.toBlob(r, type));
 
-export async function openCompare(it, o) {
+export async function openCompare(it, o = {}, afterLabel = 'Đã nén') {
   const dlg = $('#compare');
   $('#compare-title').textContent = it.file.name;
+  $('.compare-box .tag.right').textContent = afterLabel;
   let beforeUrl;
   if (needsDecoder(it.file)) {
     // Trình duyệt không hiển thị HEIC/DNG trực tiếp → giải mã lại ra PNG

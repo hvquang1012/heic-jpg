@@ -2,6 +2,8 @@
 import { decode, encode, needsDecoder, createPool } from '../pipeline.js';
 import { EXT, ACCEPT, updateStats, filesFromDrop } from '../workspace.js';
 import { baseName, uniquePath } from '../rename.js';
+import { openCompare } from '../compare.js';
+import { exportZip } from '../export.js';
 import { getRoiBounds } from './gemini.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
 
@@ -52,6 +54,7 @@ class UnmarkWorkspace {
     ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
     dz.addEventListener('drop', async (e) => this.add(await filesFromDrop(e.dataTransfer)));
     $('.start', r).onclick = () => this.run();
+    $('.zip', r).onclick = () => { this.assignNames(); exportZip(this.doneItems(), 'anh-xoa-logo'); };
     $('.clear', r).onclick = () => this.clear();
     this.list.addEventListener('click', (e) => {
       const btn = e.target.closest('button[data-act]');
@@ -59,6 +62,7 @@ class UnmarkWorkspace {
       if (!it) return;
       if (btn.dataset.act === 'remove') this.remove(it);
       if (btn.dataset.act === 'force') this.forceOne(it);
+      if (btn.dataset.act === 'compare') openCompare(it, {}, 'Đã xoá logo');
     });
   }
 
@@ -121,8 +125,10 @@ class UnmarkWorkspace {
       it.width ? `${it.width}×${it.height}` : '', it.note || it.error || '',
     ].filter(Boolean).join(' · ');
     const actions = $('.row-actions', row);
-    if (it.out) actions.appendChild(Object.assign(document.createElement('a'), { className: 'btn small', href: it.url, download: outName, textContent: 'Tải' }));
-    else if (it.status === 'skipped' && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="force">Ép xoá</button>');
+    if (it.out) {
+      actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="compare">So sánh</button>');
+      actions.appendChild(Object.assign(document.createElement('a'), { className: 'btn small', href: it.url, download: outName, textContent: 'Tải' }));
+    } else if (it.status === 'skipped' && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="force">Ép xoá</button>');
     if (it.status !== 'working') actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost icon" data-act="remove" title="Xoá">✕</button>');
     return row;
   }
