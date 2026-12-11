@@ -1,12 +1,5 @@
 // Web Worker xoá logo Gemini: nạp alpha map 1 lần, xử lý từng vùng ROI không làm đơ UI.
-import { processGeminiRoi } from './gemini.js';
-
-const ASSETS = {
-  v1_48: ['bg_48.png', 48],
-  v1_96: ['bg_96.png', 96],
-  v2_36: ['bg_v2_36.png', 36],
-  v2_96: ['bg_v2_96.png', 96],
-};
+import { ASSETS, processGeminiRoi } from './gemini.js';
 
 let templatesPromise = null;
 
@@ -37,7 +30,7 @@ function loadTemplates(fallback) {
   }
   templatesPromise ||= Promise.all(
     Object.entries(ASSETS).map(async ([k, [file, size]]) => [k, await decodeAlphaPng(file, size)])
-  ).then(Object.fromEntries);
+  ).then(Object.fromEntries).catch((e) => { templatesPromise = null; throw e; });
   return templatesPromise;
 }
 

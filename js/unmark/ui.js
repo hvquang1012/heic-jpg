@@ -4,11 +4,10 @@ import { EXT, ACCEPT, updateStats, filesFromDrop } from '../workspace.js';
 import { baseName, uniquePath } from '../rename.js';
 import { openCompare } from '../compare.js';
 import { exportZip } from '../export.js';
-import { getRoiBounds } from './gemini.js';
+import { ASSETS, getRoiBounds } from './gemini.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
 
 const CONCURRENCY = 3;
-const ASSETS = { v1_48: ['bg_48.png', 48], v1_96: ['bg_96.png', 96], v2_36: ['bg_v2_36.png', 36], v2_96: ['bg_v2_96.png', 96] };
 const geminiPool = createPool(new URL('./gemini.worker.js', import.meta.url), Math.min(3, navigator.hardwareConcurrency || 2));
 let fallbackTemplates = null;
 
@@ -16,10 +15,11 @@ let fallbackTemplates = null;
 async function getFallbackTemplates() {
   if (typeof OffscreenCanvas !== 'undefined') return undefined;
   return (fallbackTemplates ||= await Promise.all(Object.entries(ASSETS).map(async ([k, [file, size]]) => {
-    const bmp = await createImageBitmap(await (await fetch(`assets/unmark/${file}`)).blob());
+    const res = await fetch(`assets/unmark/${file}`); if (!res.ok) throw new Error(`Không tải được alpha map ${file}`);
+    const bmp = await createImageBitmap(await res.blob());
     const c = Object.assign(document.createElement('canvas'), { width: size, height: size }), ctx = c.getContext('2d');
     ctx.drawImage(bmp, 0, 0, size, size); bmp.close();
-    const { data } = ctx.getImageData(0, 0, size, size);
+    const { data } = ctx.getImageData(0, 0, size, size); c.width = c.height = 0;
     return [k, { size, data: Float32Array.from({ length: size * size }, (_, p) => Math.max(data[p * 4], data[p * 4 + 1], data[p * 4 + 2]) / 255) }];
   })).then(Object.fromEntries));
 }
@@ -34,8 +34,7 @@ class UnmarkWorkspace {
     this.root = root; this.items = []; this.nextId = 0; this.busy = false;
     root.appendChild($('#workspace-tpl').content.cloneNode(true));
     this.list = $('.file-list', root); this.toolbar = $('.toolbar', root);
-    $('.pdf', root).classList.add('hidden');
-    $('.zip', root).textContent = 'Tải tất cả (ZIP)';
+    $('.pdf', root).classList.add('hidden'); $('.zip', root).textContent = 'Tải tất cả (ZIP)';
     $('.dz-accept', root).textContent = 'Hỗ trợ PNG, JPG, WEBP, HEIC, HEIF, DNG – tự nhận diện logo spark ✦ Gemini';
     this.bind();
   }
@@ -53,16 +52,14 @@ class UnmarkWorkspace {
     ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
     dz.addEventListener('drop', async (e) => this.add(await filesFromDrop(e.dataTransfer)));
-    $('.start', r).onclick = () => this.run();
+    $('.start', r).onclick = () => this.run(); $('.clear', r).onclick = () => this.clear();
     $('.zip', r).onclick = () => { this.assignNames(); exportZip(this.doneItems(), 'anh-xoa-logo'); };
-    $('.clear', r).onclick = () => this.clear();
     this.list.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-act]');
-      const it = btn && this.items.find((i) => i.id === +btn.closest('.file-row').dataset.id);
+      const btn = e.target.closest('button[data-act]'), it = btn && this.items.find((i) => i.id === +btn.closest('.file-row').dataset.id);
       if (!it) return;
       if (btn.dataset.act === 'remove') this.remove(it);
-      if (btn.dataset.act === 'force') this.forceOne(it);
-      if (btn.dataset.act === 'compare') openCompare(it, {}, 'Đã xoá logo');
+      else if (btn.dataset.act === 'force') this.forceOne(it);
+      else if (btn.dataset.act === 'compare') openCompare(it, {}, 'Đã xoá logo');
     });
   }
 
@@ -74,26 +71,15 @@ class UnmarkWorkspace {
     this.render();
   }
 
-  revoke(it) {
-    if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
-    if (it.thumbUrl) { URL.revokeObjectURL(it.thumbUrl); it.thumbUrl = null; }
-  }
-
-  remove(it) {
-    if (it.status === 'working') return;
-    this.revoke(it); this.items = this.items.filter((i) => i !== it); this.render();
-  }
-
-  clear() {
-    if (this.busy) return toast('Đang xử lý, vui lòng đợi');
-    this.items.forEach((i) => this.revoke(i)); this.items = []; this.render();
-  }
+  revoke(it) { if (it.url) { URL.revokeObjectURL(it.url); it.url = null; } if (it.thumbUrl) { URL.revokeObjectURL(it.thumbUrl); it.thumbUrl = null; } }
+  remove(it) { if (it.status === 'working') return; this.revoke(it); this.items = this.items.filter((i) => i !== it); this.render(); }
+  clear() { if (this.busy) return toast('Đang xử lý, vui lòng đợi'); this.items.forEach((i) => this.revoke(i)); this.items = []; this.render(); }
 
   assignNames() {
-    const ext = EXT[unmarkOptions().type], used = new Set();
+    const defType = unmarkOptions().type, used = new Set();
     for (const it of this.items) {
       const stem = baseName(it.file.name).replace(/-clean$/i, '') + '-clean';
-      it.outPath = uniquePath(`${it.dir ? it.dir + '/' : ''}${stem}.${ext}`, used);
+      it.outPath = uniquePath(`${it.dir ? it.dir + '/' : ''}${stem}.${EXT[it.outType || defType]}`, used);
     }
   }
 
@@ -104,9 +90,7 @@ class UnmarkWorkspace {
     $('.zip', this.root).disabled = !done.length || this.busy;
     $('.start', this.root).disabled = this.busy;
     $('.start', this.root).textContent = this.busy ? 'Đang xử lý…' : 'Bắt đầu';
-    $('.summary', this.root).innerHTML = `<b>${this.items.length}</b> ảnh`
-      + (done.length ? ` · đã xoá <b class="good">${done.length}</b>` : '')
-      + (skipped ? ` · bỏ qua ${skipped}` : '');
+    $('.summary', this.root).innerHTML = `<b>${this.items.length}</b> ảnh${done.length ? ` · đã xoá <b class="good">${done.length}</b>` : ''}${skipped ? ` · bỏ qua ${skipped}` : ''}`;
     this.list.replaceChildren(...this.items.map((it) => this.renderRow(it)));
   }
 
@@ -135,9 +119,10 @@ class UnmarkWorkspace {
 
   async process(it, o, forceOverride = false) {
     it.status = 'working'; it.error = it.note = it.badge = ''; this.render();
+    let cv = null;
     try {
       const bmp = await decode(it.file), w = bmp.width, h = bmp.height;
-      const cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), ctx = cv.getContext('2d');
+      const ctx = (cv = Object.assign(document.createElement('canvas'), { width: w, height: h })).getContext('2d');
       ctx.drawImage(bmp, 0, 0); bmp.close?.();
       const roi = getRoiBounds(w, h, o.profile), templates = await getFallbackTemplates();
       let res = { detected: false, score: 0 };
@@ -151,40 +136,51 @@ class UnmarkWorkspace {
       if (!res.detected) {
         if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
         if (!it.thumbUrl && !needsDecoder(it.file)) it.thumbUrl = URL.createObjectURL(it.file);
-        Object.assign(it, { out: null, width: w, height: h, status: 'skipped', note: `Không thấy logo (NCC ${res.score.toFixed(2)})` });
+        Object.assign(it, { out: null, outType: null, width: w, height: h, status: 'skipped', score: res.score, note: `Không thấy logo (NCC ${res.score.toFixed(2)})` });
       } else {
         ctx.putImageData(new ImageData(new Uint8ClampedArray(res.buffer), roi.w, roi.h), roi.x, roi.y);
         const enc = await encode(cv, o.type, { level: o.type === 'image/png' ? 'none' : 'custom', quality: o.quality });
         if (it.url) URL.revokeObjectURL(it.url);
-        const label = `${res.forced ? 'Đã ép xoá' : 'Đã xoá'} – ${res.profile} ${res.size}px, độ tin cậy ${res.score.toFixed(2)}`;
-        Object.assign(it, { out: enc.blob, url: URL.createObjectURL(enc.blob), width: w, height: h, status: 'done', badge: label, note: label });
+        Object.assign(it, {
+          out: enc.blob, outType: o.type, url: URL.createObjectURL(enc.blob), width: w, height: h, status: 'done',
+          score: res.score, badge: res.forced ? 'Đã ép xoá' : 'Đã xoá', note: `${res.profile} ${res.size}px, độ tin cậy ${res.score.toFixed(2)}`,
+        });
       }
     } catch (err) {
-      console.error(err); it.status = 'error'; it.error = String(err?.message || err);
-    }
+      console.error(err); if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
+      Object.assign(it, { out: null, outType: null, status: 'error', error: String(err?.message || err) });
+    } finally { if (cv) cv.width = cv.height = 0; }
+    if (!this.items.includes(it)) return this.revoke(it);
     this.render();
   }
 
   async forceOne(it) {
     if (this.busy || it.status === 'working') return;
-    const t0 = performance.now();
-    await this.process(it, unmarkOptions(), true);
-    if (it.status === 'done') updateStats([it], performance.now() - t0);
+    if ((it.score ?? 1) < 0.15 && !confirm('Ảnh này gần như chắc chắn không có logo Gemini, ép xoá có thể làm hỏng ảnh. Tiếp tục?')) return;
+    const wasDone = it.status === 'done', t0 = performance.now();
+    this.busy = true;
+    try { await this.process(it, unmarkOptions(), true); }
+    finally { this.busy = false; this.render(); }
+    if (!wasDone && it.status === 'done' && this.items.includes(it)) updateStats([it], performance.now() - t0);
   }
 
   async run() {
     if (this.busy) return;
     const queue = this.items.filter((i) => i.status !== 'working');
     if (!queue.length) return toast('Chưa có ảnh nào');
-    const o = unmarkOptions();
+    const prevDone = new Set(queue.filter((i) => i.status === 'done')), ran = [], o = unmarkOptions();
     this.busy = true; this.render();
     const t0 = performance.now(); let next = 0;
-    await Promise.all(Array.from({ length: CONCURRENCY }, async () => { while (next < queue.length) await this.process(queue[next++], o); }));
-    this.busy = false; this.render();
-    const ms = performance.now() - t0, cleaned = queue.filter((i) => i.status === 'done');
-    const skipped = queue.filter((i) => i.status === 'skipped').length, errors = queue.filter((i) => i.status === 'error').length;
-    if (cleaned.length) updateStats(cleaned, ms);
-    toast(`Đã xoá ${cleaned.length}/${queue.length} ảnh trong ${(ms / 1000).toFixed(1)}s${skipped ? ` · bỏ qua ${skipped}` : ''}${errors ? ` · ${errors} lỗi` : ''}`);
+    try {
+      await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
+        while (next < queue.length) { const it = queue[next++]; if (!this.items.includes(it)) continue; ran.push(it); await this.process(it, o); }
+      }));
+    } finally { this.busy = false; this.render(); }
+    const ms = performance.now() - t0, active = ran.filter((i) => this.items.includes(i));
+    const cleaned = active.filter((i) => i.status === 'done'), newDone = cleaned.filter((i) => !prevDone.has(i));
+    const skipped = active.filter((i) => i.status === 'skipped').length, errors = active.filter((i) => i.status === 'error').length;
+    if (newDone.length) updateStats(newDone, ms);
+    toast(`Đã xoá ${cleaned.length}/${active.length} ảnh trong ${(ms / 1000).toFixed(1)}s${skipped ? ` · bỏ qua ${skipped}` : ''}${errors ? ` · ${errors} lỗi` : ''}`);
   }
 }
 

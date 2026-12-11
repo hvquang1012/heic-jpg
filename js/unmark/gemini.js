@@ -2,9 +2,10 @@
 // Module JS thuần (không dùng DOM): chạy trong Web Worker và script kiểm thử Node.
 
 export const ALPHA_MIN = 0.002, ALPHA_MAX = 0.99, NCC_THRESHOLD = 0.35, SEARCH_RADIUS = 8;
+export const ASSETS = { v1_48: ['bg_48.png', 48], v1_96: ['bg_96.png', 96], v2_36: ['bg_v2_36.png', 36], v2_96: ['bg_v2_96.png', 96] };
 
 const ONE_K_REFS = [[1200, 896], [896, 1200], [1264, 848], [848, 1264], [1376, 768], [768, 1376]];
-const GAINS = [0.65, 0.82, 0.94, 1.0, 1.15, 1.28, 1.42];
+const GAINS = [0.5, 0.65, 0.82, 0.94, 1.0, 1.15, 1.3, 1.45, 1.6];
 const resizeCache = new Map();
 
 function v2SmallFormula(w, h) {
@@ -55,8 +56,7 @@ export function getRoiBounds(w, h, mode = 'auto') {
 // Thu/phóng alpha map bằng tích phân diện tích (tương đương cv::INTER_AREA)
 export function resizeAlpha(src, srcSize, dstSize, cacheKey) {
   if (srcSize === dstSize) return src;
-  const k = cacheKey ? `${cacheKey}:${dstSize}` : '';
-  if (k && resizeCache.has(k)) return resizeCache.get(k);
+  const k = cacheKey ? `${cacheKey}:${dstSize}` : ''; if (k && resizeCache.has(k)) return resizeCache.get(k);
   const out = new Float32Array(dstSize * dstSize), scale = srcSize / dstSize;
   for (let y = 0; y < dstSize; y++) {
     const y0 = y * scale, y1 = (y + 1) * scale, iy0 = Math.floor(y0), iy1 = Math.min(srcSize - 1, Math.floor(y1 - 1e-6));
@@ -118,7 +118,8 @@ function scorePatch(luma, minC, roiW, ox, oy, s, alpha, bgA) {
     for (let i = 0; i < n; i++) { const dx = xs[i] - mx, dy = ys[i] - my, w = ws[i]; dot += w * dx * dy; nx += w * dx * dx; ny += w * dy * dy; }
     return nx > 1e-9 && ny > 1e-9 ? dot / Math.sqrt(nx * ny) : 0;
   };
-  return Math.max(rawNcc(pL, alpha), wNcc(pL), wNcc(pM));
+  const hp = Math.max(wNcc(pL), wNcc(pM));
+  return Math.max(hp, Math.min(rawNcc(pL, alpha), hp + 0.2));
 }
 
 // Quét chọn vị trí snap, chỉ dịch khỏi (0,0) khi vượt ngưỡng tin cậy rõ rệt
@@ -126,12 +127,10 @@ function matchCandidate(luma, minC, roiW, roiH, roiX, roiY, cand, alpha) {
   const s = cand.size, cx = cand.x - roiX, cy = cand.y - roiY, bgA = boxBlur(alpha, s, Math.max(4, Math.round(s / 6)));
   const zeroScore = scorePatch(luma, minC, roiW, cx, cy, s, alpha, bgA), rad = s <= 48 ? 4 : SEARCH_RADIUS, patch = new Float32Array(s * s);
   let best = zeroScore, bx = cx, by = cy, topRaw = -1, tx = cx, ty = cy;
-  for (let y = Math.max(0, cy - rad); y <= Math.min(roiH - s, cy + rad); y++)
-    for (let x = Math.max(0, cx - rad); x <= Math.min(roiW - s, cx + rad); x++) {
-      for (let r = 0; r < s; r++) patch.set(luma.subarray((y + r) * roiW + x, (y + r) * roiW + x + s), r * s);
-      const sc = rawNcc(patch, alpha);
-      if (sc > topRaw) { topRaw = sc; tx = x; ty = y; }
-    }
+  for (let y = Math.max(0, cy - rad); y <= Math.min(roiH - s, cy + rad); y++) for (let x = Math.max(0, cx - rad); x <= Math.min(roiW - s, cx + rad); x++) {
+    for (let r = 0; r < s; r++) patch.set(luma.subarray((y + r) * roiW + x, (y + r) * roiW + x + s), r * s);
+    const sc = rawNcc(patch, alpha); if (sc > topRaw) { topRaw = sc; tx = x; ty = y; }
+  }
   if (tx !== cx || ty !== cy) {
     const shifted = scorePatch(luma, minC, roiW, tx, ty, s, alpha, bgA);
     if (shifted >= 0.50 && shifted >= zeroScore + 0.06) { best = shifted; bx = tx; by = ty; }
@@ -149,8 +148,7 @@ function bestGain(luma, roiW, rx, ry, s, alpha) {
       const a = alpha[i] < ALPHA_MIN ? 0 : Math.min(ALPHA_MAX, alpha[i] * g);
       test[i] = a ? Math.max(0, Math.min(1, (patch[i] - a) / (1 - a))) : patch[i];
     }
-    const err = Math.abs(rawNcc(test, alpha)) + 0.025 * Math.abs(g - 1);
-    if (err < minErr) { minErr = err; pick = g; }
+    const err = Math.abs(rawNcc(test, alpha)) + 0.025 * Math.abs(g - 1); if (err < minErr) { minErr = err; pick = g; }
   }
   return pick;
 }
@@ -186,8 +184,7 @@ export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, pro
   for (let i = 0, p = 0; p < luma.length; i += 4, p++) { luma[p] = (0.299 * rgba[i] + 0.587 * rgba[i + 1] + 0.114 * rgba[i + 2]) / 255; minC[p] = Math.min(rgba[i], rgba[i + 1], rgba[i + 2]) / 255; }
   let best = null;
   for (const cand of cands) {
-    const base = templates[cand.tpl];
-    if (!base) continue;
+    const base = templates[cand.tpl]; if (!base) continue;
     const alpha = resizeAlpha(base.data, base.size, cand.size, cand.tpl), hit = matchCandidate(luma, minC, roiW, roiH, roiX, roiY, cand, alpha);
     if (!best || hit.rank > best.rank) best = { cand, alpha, ...hit };
   }
