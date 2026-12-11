@@ -10,7 +10,7 @@ Web tool chạy **100% trên máy bạn**: ảnh không bị tải lên đâu c�
 
 Ảnh vẫn được xử lý ngay trên máy bạn, không tải lên server nào. Trong Safari có thể chọn *File → Add to Dock* để mở như một app.
 
-Bật link (chỉ làm 1 lần): repo trên GitHub → **Settings → Pages** → *Source*: **Deploy from a branch** → chọn nhánh chứa code, thư mục **/ (root)** → **Save**. Đợi 1–2 phút là link chạy.
+Bật link (chỉ làm 1 lần): repo trên GitHub → **Settings → Pages** → *Source*: **Deploy from a branch** → chọn nhánh **main**, thư mục **/ (root)** → **Save**. Đợi 1–2 phút là link chạy.
 Lưu ý: repo **private** cần gói GitHub Pro mới bật được Pages; nếu không, để repo public (code tool không chứa thông tin cá nhân).
 
 #### Tên miền riêng
