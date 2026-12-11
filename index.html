@@ -241,6 +241,15 @@
         </fieldset>
 
         <fieldset>
+          <legend>Tô tay (AI)</legend>
+          <div class="ai-badge" id="u-ai-status">LaMa AI (~37 MB) · chạy trên máy</div>
+          <p class="hint">Bấm <b>Tô tay</b> ở từng ảnh để xoá logo hoặc chữ bất kỳ bằng AI (WebGPU / CPU).</p>
+          <button type="button" class="btn small batch-btn" id="u-batch-mask" disabled>Áp mask cho cả loạt</button>
+          <div class="progress-bar hidden" id="u-batch-progress"><div></div></div>
+          <p class="hint" id="u-batch-hint">Tô &amp; áp dụng cho 1 ảnh trước để lưu mask áp cho các ảnh cùng kích thước.</p>
+        </fieldset>
+
+        <fieldset>
           <legend>Định dạng xuất</legend>
           <div class="seg" data-name="u-format">
             <label><input type="radio" name="u-format" value="image/png" checked><span>PNG</span></label>
@@ -294,6 +303,52 @@
       <div class="compare-line"></div>
       <span class="tag left">Gốc</span><span class="tag right">Đã nén</span>
       <input type="range" id="compare-range" min="0" max="100" value="50" aria-label="So sánh">
+    </div>
+  </dialog>
+
+  <dialog id="unmark-editor" class="editor-dlg">
+    <div class="editor-head">
+      <div class="editor-title"><b id="ue-title">Tô vùng cần xoá</b><span id="ue-dims"></span></div>
+      <div class="editor-head-right">
+        <span class="ai-pill" id="ue-provider">LaMa AI</span>
+        <button type="button" class="btn ghost small" id="ue-cancel">Huỷ</button>
+      </div>
+    </div>
+    <div class="editor-bar">
+      <div class="editor-group">
+        <button type="button" class="btn small primary" id="ue-brush">Cọ tô</button>
+        <button type="button" class="btn small" id="ue-eraser">Tẩy</button>
+        <label class="brush-size"><span>Cỡ <output id="ue-size-val">36</output>px</span><input type="range" id="ue-size" min="6" max="160" value="36" data-persist></label>
+      </div>
+      <div class="editor-group">
+        <button type="button" class="btn small ghost" id="ue-undo" title="Hoàn tác (⌘/Ctrl+Z)" disabled>↶ Hoàn tác</button>
+        <button type="button" class="btn small ghost" id="ue-redo" title="Làm lại (⇧⌘/Ctrl+Z)" disabled>↷ Làm lại</button>
+        <button type="button" class="btn small ghost" id="ue-corner" title="Tô nhanh khung logo góc phải dưới">Chọn góc phải dưới</button>
+        <button type="button" class="btn small ghost" id="ue-clear" disabled>Xoá mask</button>
+      </div>
+      <div class="editor-group zoom-group">
+        <button type="button" class="btn small ghost icon" id="ue-zout" title="Thu nhỏ">−</button>
+        <button type="button" class="btn small ghost" id="ue-zfit" title="Vừa khung">100%</button>
+        <button type="button" class="btn small ghost icon" id="ue-zin" title="Phóng to">+</button>
+      </div>
+    </div>
+    <div class="editor-stage" id="ue-stage">
+      <div class="editor-layer" id="ue-layer">
+        <canvas id="ue-img"></canvas>
+        <canvas id="ue-mask"></canvas>
+      </div>
+      <div class="brush-cursor hidden" id="ue-cursor"></div>
+    </div>
+    <div class="editor-status hidden" id="ue-status">
+      <span id="ue-status-text"></span>
+      <div class="progress-bar"><div id="ue-progress-fill"></div></div>
+    </div>
+    <div class="editor-foot">
+      <span class="hint">Phím <b>[ ]</b> đổi cỡ cọ · Giữ <b>Space</b> + kéo để pan · Cuộn / pinch để zoom</span>
+      <div class="editor-foot-actions">
+        <button type="button" class="btn" id="ue-erase" disabled>Xoá vùng tô</button>
+        <button type="button" class="btn primary" id="ue-apply" disabled>Áp dụng</button>
+      </div>
     </div>
   </dialog>
 

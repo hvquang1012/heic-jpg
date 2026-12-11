@@ -5,6 +5,7 @@ import { baseName, uniquePath } from '../rename.js';
 import { openCompare } from '../compare.js';
 import { exportZip } from '../export.js';
 import { ASSETS, getRoiBounds } from './gemini.js';
+import { bindManualUnmark } from './editor.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
 
 const CONCURRENCY = 3;
@@ -35,7 +36,8 @@ class UnmarkWorkspace {
     root.appendChild($('#workspace-tpl').content.cloneNode(true));
     this.list = $('.file-list', root); this.toolbar = $('.toolbar', root);
     $('.pdf', root).classList.add('hidden'); $('.zip', root).textContent = 'Tải tất cả (ZIP)';
-    $('.dz-accept', root).textContent = 'Hỗ trợ PNG, JPG, WEBP, HEIC, HEIF, DNG – tự nhận diện logo spark ✦ Gemini';
+    $('.dz-accept', root).textContent = 'Hỗ trợ PNG, JPG, WEBP, HEIC, HEIF, DNG – tự xoá logo Gemini ✦ hoặc tô tay bằng AI';
+    this.manual = bindManualUnmark(this, unmarkOptions);
     this.bind();
   }
 
@@ -59,6 +61,7 @@ class UnmarkWorkspace {
       if (!it) return;
       if (btn.dataset.act === 'remove') this.remove(it);
       else if (btn.dataset.act === 'force') this.forceOne(it);
+      else if (btn.dataset.act === 'manual') this.manual.open(it);
       else if (btn.dataset.act === 'compare') openCompare(it, {}, 'Đã xoá logo');
     });
   }
@@ -92,6 +95,7 @@ class UnmarkWorkspace {
     $('.start', this.root).textContent = this.busy ? 'Đang xử lý…' : 'Bắt đầu';
     $('.summary', this.root).innerHTML = `<b>${this.items.length}</b> ảnh${done.length ? ` · đã xoá <b class="good">${done.length}</b>` : ''}${skipped ? ` · bỏ qua ${skipped}` : ''}`;
     this.list.replaceChildren(...this.items.map((it) => this.renderRow(it)));
+    this.manual?.sync();
   }
 
   renderRow(it) {
@@ -113,6 +117,7 @@ class UnmarkWorkspace {
       actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="compare">So sánh</button>');
       actions.appendChild(Object.assign(document.createElement('a'), { className: 'btn small', href: it.url, download: outName, textContent: 'Tải' }));
     } else if (it.status === 'skipped' && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="force">Ép xoá</button>');
+    if (it.status !== 'working' && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="manual">Tô tay</button>');
     if (it.status !== 'working') actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost icon" data-act="remove" title="Xoá">✕</button>');
     return row;
   }
