@@ -275,7 +275,7 @@ function init() {
     for (const [k, ws] of Object.entries(allSpaces)) {
       const badge = $(`.tab-count[data-count="${k}"]`);
       if (!badge) continue;
-      const n = ws.items.length;
+      const n = ws.items.length + (ws.video?.count || 0);
       badge.textContent = String(n);
       badge.classList.toggle('hidden', n === 0);
     }

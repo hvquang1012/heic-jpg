@@ -1,0 +1,195 @@
+// Điều phối giao diện xoá logo Gemini ✦ trên video Veo/Flow: thẻ tiến độ, huỷ, xem trước & contact sheet 8 mốc.
+import { baseName } from '../rename.js';
+import { updateStats } from '../workspace.js';
+import { $, fmtSize, toast } from '../util.js';
+
+export const VIDEO_ACCEPT = /\.(mp4|mov|webm)$/i;
+export const isVideoFile = (file) => VIDEO_ACCEPT.test(file.name);
+
+const hasWebCodecs = () => typeof VideoEncoder === 'function' && typeof VideoDecoder === 'function' && typeof OffscreenCanvas !== 'undefined';
+const outNameOf = (file) => `${baseName(file.name).replace(/-clean$/i, '')}-clean.mp4`;
+const fmtSec = (s) => (s < 60 ? `${s.toFixed(1)}s` : `${Math.floor(s / 60)}m${Math.round(s % 60)}s`);
+const BADGE = { pending: 'Chờ', working: 'Đang xoá logo…', done: 'Đã xoá logo', skipped: 'Không thấy logo Gemini', cancelled: 'Đã huỷ', error: 'Lỗi' };
+
+class VideoUnmarkController {
+  constructor(ws, getOptions) {
+    this.ws = ws; this.getOptions = getOptions;
+    this.items = []; this.nextId = 1; this.busy = false;
+    this.worker = null; this.active = null; this.activeResolve = null; this.cancelTimer = null;
+    $('.dz-accept', ws.root).textContent = 'Hỗ trợ ảnh (PNG, JPG, WEBP, HEIC, DNG) & video Veo/Flow (MP4, MOV, WEBM) – tự xoá logo Gemini ✦ hoặc tô tay AI';
+    this.list = Object.assign(document.createElement('div'), { className: 'video-list' });
+    ws.root.insertBefore(this.list, ws.list);
+    // TODO(Bước 3b): tô tay vùng logo cho video & áp cùng mask cho loạt video cùng độ phân giải
+    this.list.addEventListener('click', (e) => {
+      const act = e.target.closest('[data-vact]')?.dataset.vact;
+      const it = act && this.items.find((x) => x.id === +e.target.closest('.video-card').dataset.vid);
+      if (!it) return;
+      if (act === 'cancel') this.cancel(it);
+      else if (act === 'rerun') this.rerun(it);
+      else if (act === 'remove') this.remove(it);
+    });
+  }
+
+  get count() { return this.items.length; }
+  syncWorkspace() { this.ws.dropzone.classList.toggle('compact', this.ws.items.length > 0 || this.items.length > 0); window.dispatchEvent(new CustomEvent('workspace:change')); }
+
+  add(entries) {
+    const ok = hasWebCodecs();
+    if (!ok) toast('Cần Chrome/Edge hoặc Safari 17+');
+    for (const { file, dir } of entries) this.items.push({ id: this.nextId++, file, dir, status: ok ? 'pending' : 'error', meta: null, done: 0, total: 0, etaSec: null, out: null, url: null, pairs: [], info: null, error: ok ? '' : 'Cần Chrome/Edge hoặc Safari 17+', cancelling: false });
+    this.render(); if (ok) this.drain();
+  }
+
+  revoke(it) {
+    if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
+    for (const p of it.pairs || []) { if (p.beforeUrl) URL.revokeObjectURL(p.beforeUrl); if (p.afterUrl) URL.revokeObjectURL(p.afterUrl); }
+    it.pairs = [];
+  }
+
+  remove(it) { if (it.status === 'working') return; this.revoke(it); this.items = this.items.filter((x) => x !== it); this.render(); }
+
+  clear() {
+    if (this.busy) { toast('Đang xử lý video, bấm Huỷ trước khi xoá hết'); return false; }
+    this.items.forEach((i) => this.revoke(i)); this.items = []; this.render(); return true;
+  }
+
+  // Luôn render lại từ file gốc (it.file), tuyệt đối không ghi đè hay xử lý chồng bản -clean
+  rerun(it) {
+    if (it.status === 'working') return;
+    if (!hasWebCodecs()) return toast('Cần Chrome/Edge hoặc Safari 17+');
+    this.revoke(it);
+    Object.assign(it, { status: 'pending', done: 0, total: 0, etaSec: null, out: null, info: null, error: '', cancelling: false });
+    this.render(); this.drain();
+  }
+
+  cancel(it) {
+    if (it.status === 'pending') { it.status = 'cancelled'; this.render(); return; }
+    if (it.status !== 'working' || this.active !== it || it.cancelling) return;
+    it.cancelling = true; this.updateProgressDom(it);
+    this.worker?.postMessage({ type: 'cancel', id: it.id });
+    clearTimeout(this.cancelTimer);
+    this.cancelTimer = setTimeout(() => {
+      if (this.active !== it) return;
+      this.worker?.terminate(); this.worker = null; this.finishActive({ type: 'cancelled' });
+    }, 3000);
+  }
+
+  ensureWorker() {
+    if (this.worker) return this.worker;
+    const w = new Worker(new URL('./video.worker.js', import.meta.url), { type: 'module' });
+    w.onmessage = (e) => this.onMsg(e.data);
+    w.onerror = (e) => { this.worker?.terminate(); this.worker = null; this.finishActive({ type: 'error', error: e.message || 'Lỗi Web Worker video' }); };
+    return (this.worker = w);
+  }
+
+  finishActive(msg) {
+    clearTimeout(this.cancelTimer); this.cancelTimer = null;
+    const resolve = this.activeResolve; this.active = null; this.activeResolve = null; resolve?.(msg);
+  }
+
+  onMsg(d) {
+    const it = this.active;
+    if (!it || (d.id && d.id !== it.id)) return;
+    if (d.type === 'meta') { it.meta = d.meta; it.total = d.meta.frameCount || 0; this.render(); return; }
+    if (d.type === 'progress') { it.done = d.done; it.total = d.total; it.etaSec = d.etaSec; this.updateProgressDom(it); return; }
+    this.finishActive(d);
+  }
+
+  async drain() {
+    if (this.busy) return;
+    this.busy = true;
+    try { for (let it; (it = this.items.find((x) => x.status === 'pending')); ) await this.processOne(it); }
+    finally { this.busy = false; this.render(); }
+  }
+
+  async processOne(it) {
+    const smooth = this.getOptions().smooth ?? true, t0 = performance.now();
+    Object.assign(it, { status: 'working', done: 0, total: it.meta?.frameCount || 0, etaSec: null, error: '', cancelling: false });
+    this.render();
+    const res = await new Promise((resolve) => {
+      this.active = it; this.activeResolve = resolve;
+      this.ensureWorker().postMessage({ id: it.id, file: it.file, smooth });
+    });
+    if (!this.items.includes(it)) return this.revoke(it);
+    if (res.type === 'done') {
+      this.revoke(it);
+      const url = URL.createObjectURL(res.blob);
+      const pairs = (res.pairs || []).map((p) => ({ time: p.time, beforeUrl: URL.createObjectURL(p.before), afterUrl: URL.createObjectURL(p.after) }));
+      Object.assign(it, { status: 'done', out: res.blob, url, pairs, info: res.info, meta: res.meta, done: res.meta.frameCount, total: res.meta.frameCount });
+      const ms = performance.now() - t0; updateStats([it], ms);
+      toast(`Đã xoá logo video ${it.file.name} trong ${(ms / 1000).toFixed(1)}s`);
+    } else if (res.type === 'cancelled') {
+      Object.assign(it, { status: 'cancelled', cancelling: false }); toast(`Đã huỷ xử lý ${it.file.name}`);
+    } else if (res.type === 'not-found') {
+      Object.assign(it, { status: 'skipped', meta: res.meta || it.meta, error: `Không thấy logo Gemini (NCC ${(res.score || 0).toFixed(2)})` });
+    } else {
+      Object.assign(it, { status: 'error', error: res.error || 'Không xử lý được video' });
+    }
+    this.render();
+  }
+
+  progText(it) {
+    if (it.cancelling) return 'Đang huỷ và giải phóng bộ nhớ…';
+    if (!it.done) return 'Đang đọc & nhận diện logo (12 khung)…';
+    return `khung ${it.done}/${it.total}${it.etaSec != null ? ` – còn ~${it.etaSec} s` : ''}`;
+  }
+
+  updateProgressDom(it) {
+    const card = $(`.video-card[data-vid="${it.id}"]`, this.list);
+    if (!card) return;
+    const txt = $('.video-prog-text', card), fill = $('.video-prog-fill', card), btn = $('[data-vact="cancel"]', card);
+    if (txt) txt.textContent = this.progText(it);
+    if (fill) fill.style.width = `${it.total ? Math.min(100, Math.round((it.done / it.total) * 100)) : 5}%`;
+    if (btn) btn.disabled = Boolean(it.cancelling);
+  }
+
+  render() { this.list.replaceChildren(...this.items.map((it) => this.renderCard(it))); this.syncWorkspace(); }
+
+  renderCard(it) {
+    const card = Object.assign(document.createElement('article'), { className: `video-card ${it.status}` });
+    card.dataset.vid = it.id;
+    const outName = outNameOf(it.file), m = it.meta;
+    card.innerHTML = '<div class="video-head"><div class="video-meta"><div class="name"></div><div class="sub-line"></div></div><div class="status"></div><div class="row-actions"></div></div>';
+    $('.name', card).textContent = (it.dir ? `${it.dir}/` : '') + it.file.name;
+    $('.status', card).textContent = BADGE[it.status] || '';
+    $('.sub-line', card).textContent = [
+      m ? `${m.width}×${m.height}` : '', m?.duration ? fmtSec(m.duration) : '', m?.fps ? `${Math.round(m.fps)} fps` : '',
+      it.out ? `${fmtSize(it.file.size)} → ${fmtSize(it.out.size)}` : fmtSize(it.file.size),
+      it.info ? `${it.info.profile} ${it.info.size}px · NCC ${it.info.score.toFixed(2)}` : '', it.error || '',
+    ].filter(Boolean).join(' · ');
+
+    const actions = $('.row-actions', card);
+    if (it.status === 'working' || it.status === 'pending') {
+      const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn small ghost', textContent: 'Huỷ', disabled: Boolean(it.cancelling) });
+      b.dataset.vact = 'cancel'; actions.appendChild(b);
+    } else {
+      if (it.out && it.url) actions.appendChild(Object.assign(document.createElement('a'), { className: 'btn small primary', href: it.url, download: outName, textContent: `Tải ${outName}` }));
+      if (hasWebCodecs()) actions.insertAdjacentHTML('beforeend', '<button type="button" class="btn small ghost" data-vact="rerun">Chạy lại</button>');
+      actions.insertAdjacentHTML('beforeend', '<button type="button" class="btn small ghost icon" data-vact="remove" title="Xoá">✕</button>');
+    }
+
+    if (it.status === 'working') {
+      const pct = it.total ? Math.min(100, Math.round((it.done / it.total) * 100)) : 5;
+      card.insertAdjacentHTML('beforeend', `<div class="video-prog"><div class="video-prog-text"></div><div class="progress-bar"><div class="video-prog-fill" style="width:${pct}%"></div></div></div>`);
+      $('.video-prog-text', card).textContent = this.progText(it);
+    } else if (it.status === 'done' && it.url) {
+      const body = Object.assign(document.createElement('div'), { className: 'video-body' });
+      body.appendChild(Object.assign(document.createElement('video'), { className: 'video-preview', controls: true, playsInline: true, preload: 'metadata', src: it.url }));
+      if (it.pairs.length) {
+        const sheet = Object.assign(document.createElement('div'), { className: 'contact-sheet' });
+        sheet.innerHTML = `<div class="contact-title">Contact sheet kiểm tra góc logo (zoom 3× · ${it.pairs.length} mốc)</div><div class="contact-grid"></div>`;
+        const grid = $('.contact-grid', sheet);
+        it.pairs.forEach((p, idx) => {
+          const cell = Object.assign(document.createElement('div'), { className: 'contact-cell' });
+          cell.innerHTML = `<div class="contact-ts">#${idx + 1} · ${p.time.toFixed(1)}s</div><div class="contact-pair"><figure><img src="${p.beforeUrl}" alt="Trước" loading="lazy"><figcaption>Trước</figcaption></figure><figure><img src="${p.afterUrl}" alt="Sau" loading="lazy"><figcaption>Sau</figcaption></figure></div>`;
+          grid.appendChild(cell);
+        });
+        body.appendChild(sheet);
+      }
+      card.appendChild(body);
+    }
+    return card;
+  }
+}
+
+export function initVideoUnmark(ws, getOptions) { return new VideoUnmarkController(ws, getOptions); }

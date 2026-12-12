@@ -8,6 +8,7 @@ import { ASSETS, getRoiBounds, resizeAlpha } from './gemini.js';
 import { loadMainTemplates, buildEdgeMaskBox } from './refine.js';
 import { checkModelCached } from './model-cache.js';
 import { bindManualUnmark } from './editor.js';
+import { initVideoUnmark, isVideoFile } from './video.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
 
 const CONCURRENCY = 3;
@@ -28,8 +29,8 @@ class UnmarkWorkspace {
     this.dropzone = $('.dropzone', root);
     this.progBar = $('.batch-progress', root); this.progFill = $('.batch-progress-fill', root);
     $('.pdf', root).classList.add('hidden'); $('.zip', root).textContent = 'Tải tất cả (ZIP)';
-    $('.dz-accept', root).textContent = 'Hỗ trợ PNG, JPG, WEBP, HEIC, HEIF, DNG – tự xoá logo Gemini ✦ hoặc tô tay bằng AI';
     this.manual = bindManualUnmark(this, unmarkOptions);
+    this.video = initVideoUnmark(this, unmarkOptions);
     this.bind();
   }
 
@@ -71,9 +72,16 @@ class UnmarkWorkspace {
   }
 
   add(entries) {
+    const vids = entries.filter(({ file }) => isVideoFile(file) && !file.name.startsWith('.'));
     const ok = entries.filter(({ file }) => ACCEPT.test(file.name) && !file.name.startsWith('.'));
-    if (!ok.length) return toast('Không có ảnh hợp lệ (PNG, JPG, WEBP, HEIC, DNG)');
-    if (ok.length < entries.length) toast(`Bỏ qua ${entries.length - ok.length} file không phải ảnh`);
+    if (vids.length) this.video.add(vids);
+    const skipped = entries.length - ok.length - vids.length;
+    if (!ok.length) {
+      if (!vids.length) toast('Không có ảnh/video hợp lệ (PNG, JPG, WEBP, HEIC, DNG, MP4, MOV, WEBM)');
+      else if (skipped > 0) toast(`Bỏ qua ${skipped} file không hỗ trợ`);
+      return;
+    }
+    if (skipped > 0) toast(`Bỏ qua ${skipped} file không hỗ trợ`);
     for (const { file, dir } of ok) {
       const it = { id: this.nextId++, file, dir, status: 'pending', thumbUrl: null };
       this.items.push(it);
@@ -85,7 +93,7 @@ class UnmarkWorkspace {
 
   revoke(it) { if (it.url) { URL.revokeObjectURL(it.url); it.url = null; } if (it.thumbUrl) { URL.revokeObjectURL(it.thumbUrl); it.thumbUrl = null; } }
   remove(it) { if (it.status === 'working') return; this.revoke(it); this.items = this.items.filter((i) => i !== it); if (!this.items.length) this.dirty = false; this.render(); }
-  clear() { if (this.busy) return toast('Đang xử lý, vui lòng đợi'); this.items.forEach((i) => this.revoke(i)); this.items = []; this.dirty = false; this.render(); }
+  clear() { if (this.busy || this.video.busy) return toast('Đang xử lý, vui lòng đợi'); this.video.clear(); this.items.forEach((i) => this.revoke(i)); this.items = []; this.dirty = false; this.render(); }
 
   assignNames() {
     const defType = unmarkOptions().type, used = new Set();
@@ -100,7 +108,7 @@ class UnmarkWorkspace {
     const done = this.doneItems(), skipped = this.items.filter((i) => i.status === 'skipped').length;
     const pending = this.items.filter((i) => i.status === 'pending').length;
     const allFinished = this.items.length > 0 && pending === 0 && done.length > 0 && !this.dirty;
-    this.dropzone.classList.toggle('compact', this.items.length > 0);
+    this.dropzone.classList.toggle('compact', this.items.length > 0 || this.video.count > 0);
     this.toolbar.classList.toggle('hidden', !this.items.length);
     const zipBtn = $('.zip', this.root);
     zipBtn.disabled = !done.length || this.busy;

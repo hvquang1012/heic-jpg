@@ -80,8 +80,9 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
   mkdir -p vendor/models
   curl -L -o vendor/models/lama_int4_int8_r4.onnx https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx
   ```
+- **Video Veo / Flow (`.mp4`, `.mov`, `.webm` – reverse alpha bằng WebCodecs + mediabunny)**: kéo thả hoặc chọn video ngay trong tab **Xoá logo**. Tự nhận diện vị trí & kích thước logo Gemini ✦ cố định cho cả clip bằng trung vị NCC qua 12 khung rải đều (bỏ 0.5 s đầu) + quét cỡ 0.8–1.25× theo gradient-NCC; chỉ reverse alpha đúng ô vá (bbox logo + 32 px), ngoài ô vá giữ nguyên pixel decode; mã hoá H.264 (AVC, bitrate ≥ bản gốc, tối thiểu 12 Mbps cho 1080p, keyframe mỗi 2 s) và copy nguyên gói âm thanh (không decode/encode lại). Xử lý streaming theo lô (~32 khung) trong Web Worker có thanh tiến độ `khung x/y – còn ~N s` và nút **Huỷ** tức thì. Xong hiện thẻ `<video>` xem trước bản sạch, **contact sheet 8 mốc trước/sau zoom 3×** góc logo và nút tải `name-clean.mp4` (luôn render lại từ file gốc, không ghi đè). Yêu cầu Chrome/Edge hoặc Safari 17+ có WebCodecs.
 - Xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`.
-- Xử lý chạy trong Web Worker; EXIF & GPS luôn bị xoá. *Chỉ dùng cho ảnh bạn tự tạo hoặc có quyền; công cụ chỉ xoá logo hiển thị, không xoá SynthID.*
+- Xử lý chạy trong Web Worker; EXIF & GPS luôn bị xoá. *Chỉ dùng cho ảnh/video bạn tự tạo hoặc có quyền; công cụ chỉ xoá logo hiển thị, không xoá SynthID.*
 
 Tuỳ chọn được ghi nhớ cho lần mở sau.
 
@@ -109,14 +110,17 @@ js/unmark/mask.js           cọ/tẩy, Undo/Redo theo patch, dilate, tách cụ
 js/unmark/inpaint.js        cắt cụm 512×512 → Worker AI → trộn feather vùng mask, áp cả loạt
 js/unmark/inpaint.worker.js chạy LaMa ONNX 512×512 bằng onnxruntime-web (WebGPU / WASM)
 js/unmark/model-cache.js    tải model LaMa 1 lần có tiến độ, lưu Cache Storage, ưu tiên local
+js/unmark/video-catalog.js  bảng vị trí logo Gemini ✦ trên video Veo/Flow (1080p, 720p, scale cạnh ngắn)
+js/unmark/video.worker.js   Web Worker demux/mux mediabunny + WebCodecs H.264 + copy nguyên gói audio
+js/unmark/video.js          điều phối UI video: thẻ tiến độ, nút Huỷ, xem trước & contact sheet 8 mốc
 assets/unmark/              alpha map PNG (bg_48, bg_96, bg_v2_36, bg_v2_96) + LICENSE MIT
-vendor/                     thư viện đóng gói sẵn (gồm vendor/onnxruntime-web/, chạy offline)
+vendor/                     thư viện đóng gói sẵn (gồm vendor/onnxruntime-web/, vendor/mediabunny/, chạy offline)
 vendor/models/              (tuỳ chọn, không commit) đặt lama_int4_int8_r4.onnx để chạy offline 100%
 coi-serviceworker.js        bật cross-origin isolation (cần cho LibRaw)
 start.command               mở tool trên macOS
 ```
 
-Thư viện (trong `vendor/`): font Plus Jakarta Sans (OFL-1.1), libheif-js 1.23.2 (LGPL-3.0, giải mã HEIC – bản gốc, không sửa), JSZip 3.10.1 (MIT), jsPDF 2.5.2 (MIT), exifr 7.1.3 (MIT), image-q 4.0.0 (MIT), @jsquash/jpeg 1.6.0, @jsquash/webp 1.5.0, @jsquash/oxipng 2.3.0, wasm-feature-detect 1.9.0 (Apache-2.0), libraw-wasm 1.6.0 (ISC; chứa LibRaw – LGPL-2.1/CDDL-1.0), onnxruntime-web 1.24.3 (MIT, gồm `ort.webgpu.min.mjs` + `ort-wasm-simd-threaded.asyncify.mjs/.wasm`, chạy AI inpainting WebGPU/WASM), coi-serviceworker 0.1.7 (MIT, ở gốc repo).
+Thư viện (trong `vendor/`): font Plus Jakarta Sans (OFL-1.1), libheif-js 1.23.2 (LGPL-3.0, giải mã HEIC – bản gốc, không sửa), JSZip 3.10.1 (MIT), jsPDF 2.5.2 (MIT), exifr 7.1.3 (MIT), image-q 4.0.0 (MIT), @jsquash/jpeg 1.6.0, @jsquash/webp 1.5.0, @jsquash/oxipng 2.3.0, wasm-feature-detect 1.9.0 (Apache-2.0), libraw-wasm 1.6.0 (ISC; chứa LibRaw – LGPL-2.1/CDDL-1.0), onnxruntime-web 1.24.3 (MIT, gồm `ort.webgpu.min.mjs` + `ort-wasm-simd-threaded.asyncify.mjs/.wasm`, chạy AI inpainting WebGPU/WASM), mediabunny 1.66.7 (MPL-2.0, `vendor/mediabunny/mediabunny.min.mjs` + `LICENSE`, demux/mux MP4 & WebCodecs cho video), coi-serviceworker 0.1.7 (MIT, ở gốc repo).
 Model AI (tải 1 lần vào Cache Storage hoặc đặt vào `vendor/models/`): **LaMa ONNX 512×512** (Apache-2.0 – Suvorov et al., bản ONNX `Carve/LaMa-ONNX` & lượng tử hoá `huggingface.co/othytenk/lama-int4-int8`).
 Alpha map & thuật toán reverse alpha blending: © AllenK (Kwyshell), MIT – `github.com/allenk/GeminiWatermarkTool`; bảng kích thước tham khảo `GargantuaX/gemini-watermark-remover` (MIT, chi tiết trong `assets/unmark/LICENSE`).
 `vendor/jsquash/*/encode.js|optimise.js` được sửa 1 dòng import `wasm-feature-detect` sang đường dẫn tương đối để chạy trong Worker không cần bundler; `oxipng/optimise.js` còn tắt bản đa luồng (bị treo khi trang cross-origin isolated).
