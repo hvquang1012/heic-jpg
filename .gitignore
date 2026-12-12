@@ -1,3 +1,9 @@
 .DS_Store
 vendor/models/*.onnx
+samples/
+video-samples/
+*.mp4
+*.mov
+*.webm
+
 
