@@ -201,6 +201,26 @@ try {
     if (!res.detected || maxDiff > 15) darkOverFail++;
   }
 
+  // 5. Kiểm thử lệch bảng vị trí: ảnh 896×1200, logo 48px ở margin 76 (@772, 1076)
+  let offCatFail = 0;
+  const offCatDetails = [];
+  for (const mode of ['grad', 'tex', 'dark']) {
+    const w = 896, h = 1200, sz = 48, mg = 76, lx = w - mg - sz, ly = h - mg - sz;
+    const gt = makeScene(w, h, mode), img = gt.slice();
+    stampLogo(img, w, h, lx, ly, sz, resizeAlpha(templates.v2_96.data, 96, sz));
+    const { res, roi, buf } = runOnRgba(img, w, h, templates);
+    let sumErr = 0, maxDiff = 0;
+    if (roi && buf) {
+      for (let r = 0; r < sz; r++) for (let c = 0; c < sz; c++) {
+        const bi = ((ly - roi.y + r) * roi.w + (lx - roi.x + c)) * 4, gi = ((ly + r) * w + (lx + c)) * 4;
+        for (let ch = 0; ch < 3; ch++) { const d = Math.abs(buf[bi + ch] - gt[gi + ch]); sumErr += d; if (d > maxDiff) maxDiff = d; }
+      }
+    }
+    const meanErr = sumErr / (sz * sz * 3);
+    if (!res.detected || res.size !== 48 || res.hasHalo || meanErr >= 1) offCatFail++;
+    offCatDetails.push(`${mode}:sz=${res.size}@${res.x},${res.y},halo=${res.hasHalo},err=${meanErr.toFixed(2)}/255,max=${maxDiff}`);
+  }
+
   // In báo cáo gọn để kiểm tra & dán commit message
   if (notable.length) {
     console.log('=== Mẫu thực tế ===');
@@ -210,12 +230,15 @@ try {
   }
   console.log('=== Lệch size ±2px ===');
   console.log('  ' + misDetails.join(' | '));
+  console.log('=== Lệch bảng vị trí (896×1200, 48px @772,1076) ===');
+  console.log('  ' + offCatDetails.join(' | '));
   console.log('=== Tóm tắt test-unmark ===');
   console.log(`Nhận nhầm (FP): ${fpCount}/${negTotal} | Bỏ sót (FN): ${fnCount}/${posTotal}`);
   console.log(`Logo lệch size ±2px còn viền (max lệch > 15): ${misHalo}/${misCases.length}`);
+  console.log(`Logo lệch bảng vị trí (896×1200, 48px @margin 76) lỗi: ${offCatFail}/3`);
   console.log(`Logo tối (gain 0.60/0.72) xoá quá tay (max lệch > 15): ${darkOverFail}/2`);
   console.log(`Ảnh sạch bị sửa pixel: ${cleanModified}/${negTotal}`);
-  if (fpCount || misHalo || darkOverFail || cleanModified) process.exitCode = 1;
+  if (fpCount || misHalo || offCatFail || darkOverFail || cleanModified) process.exitCode = 1;
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }
