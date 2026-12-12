@@ -103,7 +103,7 @@ function scorePatch(luma, minC, roiW, ox, oy, s, alpha, bgA) {
 }
 
 // Quét chọn vị trí snap, chỉ dịch khỏi (0,0) khi vượt ngưỡng tin cậy rõ rệt
-function matchCandidate(luma, minC, roiW, roiH, roiX, roiY, cand, alpha) {
+export function matchCandidate(luma, minC, roiW, roiH, roiX, roiY, cand, alpha) {
   const s = cand.size, cx = cand.x - roiX, cy = cand.y - roiY, bgA = boxBlur(alpha, s, Math.max(4, Math.round(s / 6)));
   const zeroScore = scorePatch(luma, minC, roiW, cx, cy, s, alpha, bgA), rad = s <= 48 ? 4 : SEARCH_RADIUS, patch = new Float32Array(s * s);
   let best = zeroScore, bx = cx, by = cy, topRaw = -1, tx = cx, ty = cy;
@@ -122,7 +122,7 @@ function gradMag(buf, s, key) {
   for (let r = 1; r < s - 1; r++) for (let c = 1, k = r * s + 1; c < s - 1; c++, k++) out[k] = Math.hypot(buf[k + 1] - buf[k - 1], buf[k + s] - buf[k - s]);
   if (key) gradCache.set(key, out); return out;
 }
-function scanSizeByGrad(luma, roiW, roiH, rx0, ry0, s0, base, tpl) {
+export function scanSizeByGrad(luma, roiW, roiH, rx0, ry0, s0, base, tpl) {
   const roiG = new Float32Array(roiW * roiH);
   for (let y = 1; y < roiH - 1; y++) for (let x = 1, k = y * roiW + 1; x < roiW - 1; x++, k++) roiG[k] = Math.hypot(luma[k + 1] - luma[k - 1], luma[k + roiW] - luma[k - roiW]);
   const cx = rx0 + s0 / 2, cy = ry0 + s0 / 2, sMin = Math.max(12, Math.round(0.8 * s0)), sMax = Math.round(1.25 * s0), memo = new Map();
@@ -144,7 +144,7 @@ function scanSizeByGrad(luma, roiW, roiH, rx0, ry0, s0, base, tpl) {
 }
 
 // Tự cân chỉnh gain theo |residual NCC| nhỏ nhất để khớp cả biến thể đậm/nhạt V1/V2
-function bestGain(luma, roiW, rx, ry, s, alpha) {
+export function bestGain(luma, roiW, rx, ry, s, alpha) {
   const patch = new Float32Array(s * s), test = new Float32Array(s * s);
   for (let r = 0; r < s; r++) patch.set(luma.subarray((ry + r) * roiW + rx, (ry + r) * roiW + rx + s), r * s);
   let pick = 1, minErr = Infinity;
@@ -158,7 +158,7 @@ function bestGain(luma, roiW, rx, ry, s, alpha) {
 const median9 = (b) => { for (let i = 1; i < 9; i++) { const v = b[i]; let j = i - 1; while (j >= 0 && b[j] > v) b[j + 1] = b[j--]; b[j + 1] = v; } return b[4]; };
 
 // Reverse alpha blending + (tuỳ chọn) làm mịn viền bằng trung vị 3×3 tại pixel α > 0.05 lệch nhiều
-function applyRemoval(rgba, roiW, roiH, rx, ry, s, alpha, gain, smooth) {
+export function applyRemoval(rgba, roiW, roiH, rx, ry, s, alpha, gain, smooth) {
   for (let r = 0; r < s; r++) for (let c = 0; c < s; c++) {
     const a0 = alpha[r * s + c]; if (a0 < ALPHA_MIN) continue;
     const a = Math.min(ALPHA_MAX, a0 * gain), inv = 1 / (1 - a), a255 = a * 255, idx = ((ry + r) * roiW + rx + c) * 4;
