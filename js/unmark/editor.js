@@ -12,7 +12,7 @@ export function bindManualUnmark(ws, getOpts) {
   const imgCv = $('#ue-img'), maskCv = $('#ue-mask'), sizeInput = $('#ue-size'), sizeVal = $('#ue-size-val');
   const statusBox = $('#ue-status'), statusText = $('#ue-status-text'), progFill = $('#ue-progress-fill');
   const batchBtn = $('#u-batch-mask'), batchBar = $('#u-batch-progress'), batchHint = $('#u-batch-hint');
-  let item = null, pad = null, busy = false, mode = 'brush', spacePan = false, warnedLarge = false;
+  let item = null, pad = null, busy = false, mode = 'brush', spacePan = false, warnedLarge = false, edgePreset = false;
   let zoom = 1, tx = 0, ty = 0, panStart = null, pinch = null, savedMask = null, batchCtrl = null;
   const ptrs = new Map();
 
@@ -64,11 +64,12 @@ export function bindManualUnmark(ws, getOpts) {
       const { inpaintCanvas, onAiStatus } = await loadAi(); onAiStatus(setAiText);
       const maskAlpha = pad.getActiveMask();
       const res = await inpaintCanvas(imgCv, maskAlpha, {
+        ...(edgePreset ? { dilatePx: 3, featherPx: 1 } : {}),
         onProgress: ({ pct, loaded, total }) => setProgress(`Đang tải model AI… ${pct}% (${(loaded / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB)`, pct),
         onStep: (i, n) => setProgress(`Đang xoá vùng tô bằng AI (${i}/${n})…`, Math.round((i / n) * 100)),
       });
       if (res.large) warnedLarge = true;
-      if (res.patches.length) pad.commitInpaint(maskAlpha, res.patches);
+      if (res.patches.length) { pad.commitInpaint(maskAlpha, res.patches); edgePreset = false; }
       setProgress(''); return true;
     } catch (err) {
       setProgress(''); if (!err?.cancelled) { console.error(err); toast(`Lỗi AI: ${err?.message || err}`); }
@@ -108,7 +109,7 @@ export function bindManualUnmark(ws, getOpts) {
     }
     if (spacePan || e.button === 1) { panStart = { x: e.clientX, y: e.clientY, tx, ty }; stage.classList.add('dragging'); return; }
     if (e.button !== 0) return;
-    const [ix, iy] = toImg(e); pad.beginStroke(ix, iy, +sizeInput.value, mode === 'eraser'); syncButtons();
+    const [ix, iy] = toImg(e); edgePreset = false; pad.beginStroke(ix, iy, +sizeInput.value, mode === 'eraser'); syncButtons();
   });
   stage.addEventListener('pointermove', (e) => {
     moveCursor(e); if (!ptrs.has(e.pointerId)) return;
@@ -142,8 +143,8 @@ export function bindManualUnmark(ws, getOpts) {
   sizeInput.oninput = syncButtons;
   $('#ue-undo').onclick = () => { if (pad?.undo()) syncButtons(); };
   $('#ue-redo').onclick = () => { if (pad?.redo()) syncButtons(); };
-  $('#ue-clear').onclick = () => { if (pad?.clearMask()) syncButtons(); };
-  $('#ue-corner').onclick = () => { if (!pad) return; const tag = pad.paintCorner($('#u-profile')?.value || 'auto'); syncButtons(); toast(`Đã chọn góc phải dưới (${tag})`); };
+  $('#ue-clear').onclick = () => { edgePreset = false; if (pad?.clearMask()) syncButtons(); };
+  $('#ue-corner').onclick = () => { if (!pad) return; edgePreset = false; const tag = pad.paintCorner($('#u-profile')?.value || 'auto'); syncButtons(); toast(`Đã chọn góc phải dưới (${tag})`); };
   $('#ue-zout').onclick = () => zoomAt(zoom / 1.25, stage.clientWidth / 2, stage.clientHeight / 2);
   $('#ue-zin').onclick = () => zoomAt(zoom * 1.25, stage.clientWidth / 2, stage.clientHeight / 2);
   $('#ue-zfit').onclick = fitView;
@@ -176,18 +177,15 @@ export function bindManualUnmark(ws, getOpts) {
         const bmp = it.out ? await createImageBitmap(it.out) : await decode(it.file);
         imgCv.width = maskCv.width = bmp.width; imgCv.height = maskCv.height = bmp.height;
         imgCv.getContext('2d').drawImage(bmp, 0, 0); bmp.close?.();
-        item = it; mode = 'brush'; warnedLarge = false; pad = createMaskPad(maskCv, imgCv, 20);
+        item = it; mode = 'brush'; warnedLarge = false; edgePreset = !!starPatch; pad = createMaskPad(maskCv, imgCv, 20);
         if (starPatch) pad.paintMask(starPatch.x, starPatch.y, starPatch.w, starPatch.h, starPatch.patch);
         $('#ue-title').textContent = it.file.name; $('#ue-dims').textContent = `${imgCv.width}×${imgCv.height}`;
         setProgress(''); syncButtons(); dlg.showModal();
         requestAnimationFrame(() => {
           fitView();
           if (starPatch) {
-            const r = stage.getBoundingClientRect();
-            zoom = clampZ(Math.max(3, zoom * 3));
-            tx = r.width / 2 - (starPatch.x + starPatch.w / 2) * zoom;
-            ty = r.height / 2 - (starPatch.y + starPatch.h / 2) * zoom;
-            applyTf();
+            const r = stage.getBoundingClientRect(); zoom = clampZ(Math.max(3, zoom * 3));
+            tx = r.width / 2 - (starPatch.x + starPatch.w / 2) * zoom; ty = r.height / 2 - (starPatch.y + starPatch.h / 2) * zoom; applyTf();
           }
         });
       } catch (err) { console.error(err); toast(`Không mở được ảnh: ${err?.message || err}`); }

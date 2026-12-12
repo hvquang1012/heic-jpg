@@ -3,7 +3,7 @@ import { decode, encode, createPool } from '../pipeline.js';
 import { updateStats } from '../workspace.js';
 import { extractClusters, rasterizeMaskPct } from './mask.js';
 import { ASSETS, resizeAlpha } from './gemini.js';
-import { buildStarMaskBox } from './refine.js';
+import { buildEdgeMaskBox } from './refine.js';
 import { loadModelBuffer } from './model-cache.js';
 import { toast } from '../util.js';
 
@@ -160,12 +160,11 @@ export async function applyBatchMask(ws, savedMask, getOpts, { signal, onProgres
   toast(`${stopped ? 'Đã dừng · ' : ''}Đã áp mask cho ${done} ảnh${diffSize ? ` · bỏ qua ${diffSize} ảnh khác kích thước` : ''}${errs ? ` · ${errs} lỗi` : ''}`);
 }
 
-// Bước 1b: vá viền sót cục bộ bằng LaMa (cắt ô quanh logo, mask sao ✦ nới 8px, mờ mép 1px; chỉ dán lại ô vá)
+// Bước 1b: vá dải cạnh (0.01 < α < 0.35, nới 3px, mờ mép 1px) bằng LaMa – giữ nguyên ruột đã reverse alpha
 export async function repairHaloWithAi(cv, logo, setAiText) {
   if (setAiText) onAiStatus(setAiText);
-  const star = await buildStarMaskBox(logo, ASSETS, resizeAlpha);
-  const w = cv.width, h = cv.height, side = Math.min(w, h, Math.max(256, Math.min(512, logo.size * 4)));
-  const pw = Math.min(w, Math.max(logo.size + 32, side)), ph = Math.min(h, Math.max(logo.size + 32, side));
+  const edge = await buildEdgeMaskBox(logo, ASSETS, resizeAlpha);
+  const w = cv.width, h = cv.height, pw = Math.min(w, Math.max(512, logo.size * 2)), ph = Math.min(h, Math.max(512, logo.size * 2));
   const px = Math.max(0, Math.min(w - pw, Math.round(logo.x + logo.size / 2 - pw / 2)));
   const py = Math.max(0, Math.min(h - ph, Math.round(logo.y + logo.size / 2 - ph / 2)));
   const patchCv = Object.assign(document.createElement('canvas'), { width: pw, height: ph });
@@ -173,12 +172,12 @@ export async function repairHaloWithAi(cv, logo, setAiText) {
     const pCtx = patchCv.getContext('2d', { willReadFrequently: true });
     pCtx.drawImage(cv, px, py, pw, ph, 0, 0, pw, ph);
     const mask = new Uint8Array(pw * ph);
-    for (let r = 0; r < star.h; r++) for (let c = 0, dy = star.y + r - py; c < star.w && dy >= 0 && dy < ph; c++) {
-      const dx = star.x + c - px; if (dx >= 0 && dx < pw && star.patch[r * star.w + c]) mask[dy * pw + dx] = 255;
+    for (let r = 0; r < edge.h; r++) for (let c = 0, dy = edge.y + r - py; c < edge.w && dy >= 0 && dy < ph; c++) {
+      const dx = edge.x + c - px; if (dx >= 0 && dx < pw && edge.patch[r * edge.w + c]) mask[dy * pw + dx] = 255;
     }
-    await inpaintCanvas(patchCv, mask, { dilatePx: 8, featherPx: 1, silentWarn: true, confirmDownload: () => false });
-    const bx0 = Math.max(px, logo.x - 10), by0 = Math.max(py, logo.y - 10);
-    const bx1 = Math.min(px + pw, logo.x + logo.size + 10), by1 = Math.min(py + ph, logo.y + logo.size + 10);
+    await inpaintCanvas(patchCv, mask, { dilatePx: 3, featherPx: 1, silentWarn: true, confirmDownload: () => false });
+    const bx0 = Math.max(px, logo.x - 6), by0 = Math.max(py, logo.y - 6);
+    const bx1 = Math.min(px + pw, logo.x + logo.size + 6), by1 = Math.min(py + ph, logo.y + logo.size + 6);
     cv.getContext('2d').putImageData(pCtx.getImageData(bx0 - px, by0 - py, bx1 - bx0, by1 - by0), bx0, by0);
   } finally { patchCv.width = patchCv.height = 0; }
 }

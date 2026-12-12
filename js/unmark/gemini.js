@@ -178,7 +178,7 @@ function applyRemoval(rgba, roiW, roiH, rx, ry, s, alpha, gain, smooth) {
   }
 }
 
-export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, profile = 'auto', force = false, smooth = true, diffuse = false }, templates) {
+export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, profile = 'auto', force = false, smooth = true }, templates) {
   const cands = getCandidates(imgW, imgH, profile);
   if (!cands.length) return { detected: false, score: 0 };
   const luma = new Float32Array(roiW * roiH), minC = new Float32Array(roiW * roiH);
@@ -192,6 +192,6 @@ export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, pro
   if (!best || (best.score < NCC_THRESHOLD && !force)) return { detected: false, score: best?.score || 0 };
   const passed = best.score >= NCC_THRESHOLD, useSnap = passed || best.score >= 0.25;
   const rx = useSnap ? best.rx : best.cx, ry = useSnap ? best.ry : best.cy;
-  const ref = refineRemoval(rgba, luma, roiW, roiH, { size: best.cand.size, rx, ry, alpha: best.alpha, tpl: best.cand.tpl, useSnap }, templates[best.cand.tpl], { resizeAlpha, bestGain, applyRemoval }, { passed, smooth, diffuse });
-  return { detected: true, forced: !passed, profile: best.cand.profile, tpl: best.cand.tpl, size: ref.size, score: best.score, x: roiX + ref.rx, y: roiY + ref.ry, dx: ref.dx, dy: ref.dy, residual: ref.residual, hasHalo: ref.hasHalo };
+  const ref = refineRemoval(rgba, luma, roiW, roiH, { size: best.cand.size, rx, ry, alpha: best.alpha, tpl: best.cand.tpl, useSnap }, templates[best.cand.tpl], { resizeAlpha, bestGain, applyRemoval }, { passed, smooth });
+  return { detected: true, forced: !passed, profile: best.cand.profile, tpl: best.cand.tpl, size: ref.size, score: best.score, gain: ref.gain, x: roiX + ref.rx, y: roiY + ref.ry, dx: ref.dx, dy: ref.dy, residual: ref.residual, hasHalo: ref.hasHalo };
 }

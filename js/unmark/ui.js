@@ -5,7 +5,7 @@ import { baseName, uniquePath } from '../rename.js';
 import { openCompare } from '../compare.js';
 import { exportZip } from '../export.js';
 import { ASSETS, getRoiBounds, resizeAlpha } from './gemini.js';
-import { loadMainTemplates, buildStarMaskBox } from './refine.js';
+import { loadMainTemplates, buildEdgeMaskBox } from './refine.js';
 import { checkModelCached } from './model-cache.js';
 import { bindManualUnmark } from './editor.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
@@ -21,7 +21,7 @@ const unmarkOptions = () => ({
 
 class UnmarkWorkspace {
   constructor(root) {
-    this.root = root; this.items = []; this.nextId = 0; this.busy = false;
+    this.root = root; this.items = []; this.nextId = 0; this.busy = false; this.aiBroken = false;
     root.appendChild($('#workspace-tpl').content.cloneNode(true));
     this.list = $('.file-list', root); this.toolbar = $('.toolbar', root);
     $('.pdf', root).classList.add('hidden'); $('.zip', root).textContent = 'Tải tất cả (ZIP)';
@@ -51,7 +51,7 @@ class UnmarkWorkspace {
       if (btn.dataset.act === 'remove') this.remove(it);
       else if (btn.dataset.act === 'force') this.forceOne(it);
       else if (btn.dataset.act === 'manual') this.manual.open(it);
-      else if (btn.dataset.act === 'fix-halo' && it.logo) this.manual.open(it, { starPatch: await buildStarMaskBox(it.logo, ASSETS, resizeAlpha) });
+      else if (btn.dataset.act === 'fix-halo' && it.logo) this.manual.open(it, { starPatch: await buildEdgeMaskBox(it.logo, ASSETS, resizeAlpha) });
       else if (btn.dataset.act === 'compare') openCompare(it, { logo: it.logo }, 'Đã xoá logo');
     });
   }
@@ -121,13 +121,13 @@ class UnmarkWorkspace {
       const ctx = (cv = Object.assign(document.createElement('canvas'), { width: w, height: h })).getContext('2d');
       ctx.drawImage(bmp, 0, 0); bmp.close?.();
       const roi = getRoiBounds(w, h, o.profile), templates = await getFallbackTemplates();
-      const canAi = o.aiFix && !!(await checkModelCached());
+      const canAi = o.aiFix && !this.aiBroken && !!(await checkModelCached());
       let res = { detected: false, score: 0 };
       if (roi) {
         const imgData = ctx.getImageData(roi.x, roi.y, roi.w, roi.h);
         res = await geminiPool.run({
           buffer: imgData.data.buffer, roiX: roi.x, roiY: roi.y, roiW: roi.w, roiH: roi.h,
-          imgW: w, imgH: h, profile: o.profile, force: o.force || forceOverride, smooth: o.smooth, diffuse: !canAi, templates,
+          imgW: w, imgH: h, profile: o.profile, force: o.force || forceOverride, smooth: o.smooth, templates,
         }, [imgData.data.buffer]);
       }
       if (!res.detected) {
@@ -138,16 +138,16 @@ class UnmarkWorkspace {
         ctx.putImageData(new ImageData(new Uint8ClampedArray(res.buffer), roi.w, roi.h), roi.x, roi.y);
         const logo = { x: res.x, y: res.y, dx: res.dx || 0, dy: res.dy || 0, size: res.size, tpl: res.tpl, profile: res.profile, residual: res.residual };
         let aiFixed = false;
-        if (res.hasHalo && canAi) {
+        if (canAi && !this.aiBroken) {
           try { const { repairHaloWithAi } = await import('./inpaint.js'); await repairHaloWithAi(cv, logo, this.manual.setAiText); aiFixed = true; }
-          catch (e) { console.warn('Vá viền AI lỗi, giữ bản reverse alpha:', e); }
+          catch (e) { this.aiBroken = true; console.warn('Vá viền AI lỗi, tạm tắt AI cho lượt chạy này:', e); }
         }
         const enc = await encode(cv, o.type, { level: o.type === 'image/png' ? 'none' : 'custom', quality: o.quality });
         if (it.url) URL.revokeObjectURL(it.url);
         Object.assign(it, {
           out: enc.blob, outType: o.type, url: URL.createObjectURL(enc.blob), width: w, height: h, status: 'done',
           score: res.score, logo, residual: res.residual, needAiFix: Boolean(res.hasHalo && !aiFixed),
-          badge: aiFixed ? 'Đã xoá + vá AI' : (res.forced ? 'Đã ép xoá' : 'Đã xoá'),
+          badge: aiFixed ? (res.forced ? 'Đã ép xoá + vá AI' : 'Đã xoá + vá AI') : (res.forced ? 'Đã ép xoá' : 'Đã xoá'),
           note: `${res.profile} ${res.size}px, độ tin cậy ${res.score.toFixed(2)}`,
         });
       }
@@ -163,7 +163,7 @@ class UnmarkWorkspace {
     if (this.busy || it.status === 'working') return;
     if ((it.score ?? 1) < 0.15 && !confirm('Ảnh này gần như chắc chắn không có logo Gemini, ép xoá có thể làm hỏng ảnh. Tiếp tục?')) return;
     const wasDone = it.status === 'done', t0 = performance.now();
-    this.busy = true;
+    this.busy = true; this.aiBroken = false;
     try { await this.process(it, unmarkOptions(), true); }
     finally { this.busy = false; this.render(); }
     if (!wasDone && it.status === 'done' && this.items.includes(it)) updateStats([it], performance.now() - t0);
@@ -174,7 +174,7 @@ class UnmarkWorkspace {
     const queue = this.items.filter((i) => i.status !== 'working');
     if (!queue.length) return toast('Chưa có ảnh nào');
     const prevDone = new Set(queue.filter((i) => i.status === 'done')), ran = [], o = unmarkOptions();
-    this.busy = true; this.render();
+    this.busy = true; this.aiBroken = false; this.render();
     const t0 = performance.now(); let next = 0;
     try {
       await Promise.all(Array.from({ length: CONCURRENCY }, async () => {

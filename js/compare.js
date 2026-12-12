@@ -12,6 +12,7 @@ function applyZoom() {
     btn.textContent = 'Phóng góc logo'; btn.classList.remove('primary');
     return;
   }
+  btn.textContent = 'Xem toàn ảnh'; btn.classList.add('primary');
   const box = $('.compare-box').getBoundingClientRect();
   const nw = after.naturalWidth || before.naturalWidth, nh = after.naturalHeight || before.naturalHeight;
   if (!box.width || !nw || !nh) return;
@@ -21,7 +22,6 @@ function applyZoom() {
   const k = Math.max(3, 3 / fit);
   const tf = `translate(${box.width / 2 - ox * k}px, ${box.height / 2 - oy * k}px) scale(${k})`;
   before.style.transform = after.style.transform = tf;
-  btn.textContent = 'Xem toàn ảnh'; btn.classList.add('primary');
 }
 
 export async function openCompare(it, o = {}, afterLabel = 'Đã nén') {
@@ -58,5 +58,6 @@ export function initCompare() {
   $('#compare-range').oninput = (e) => setCompare(+e.target.value);
   $('#compare-close').onclick = () => $('#compare').close();
   $('#compare-zoom-logo').onclick = () => { if (!activeLogo) return; zoomed = !zoomed; applyZoom(); };
+  $('#compare-after').onload = $('#compare-before').onload = () => { if (zoomed && $('#compare').open) applyZoom(); };
   window.addEventListener('resize', () => { if (zoomed && $('#compare').open) applyZoom(); });
 }
