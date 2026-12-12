@@ -84,11 +84,12 @@ export function bindManualUnmark(ws, getOpts) {
     try {
       const enc = await encode(imgCv, o.type, { level: o.type === 'image/png' ? 'none' : 'custom', quality: o.quality });
       if (item.url) URL.revokeObjectURL(item.url);
+      const tpl = pad.getCombinedMaskPct(); if (tpl) savedMask = tpl;
       Object.assign(item, {
         out: enc.blob, outType: o.type, url: URL.createObjectURL(enc.blob), width: imgCv.width, height: imgCv.height,
-        status: 'done', badge: 'Đã xoá (tô tay)', note: `AI inpainting (${$('#ue-provider').textContent})`, error: '',
+        status: 'done', badge: 'Đã xoá (tô tay)', note: `AI inpainting (${$('#ue-provider').textContent})`, error: '', needAiFix: false,
+        logo: item.logo || (tpl ? { x: tpl.x, y: tpl.y, size: Math.max(tpl.bw, tpl.bh) } : null),
       });
-      const tpl = pad.getCombinedMaskPct(); if (tpl) savedMask = tpl;
       if (!ws.items.includes(item)) { ws.revoke(item); dlg.close(); return; }
       if (!wasDone) updateStats([item], performance.now() - t0);
       const large = warnedLarge; dlg.close();
@@ -168,16 +169,27 @@ export function bindManualUnmark(ws, getOpts) {
   };
 
   return {
-    sync: syncBatch,
-    async open(it) {
+    sync: syncBatch, setAiText,
+    async open(it, { starPatch } = {}) {
       if (ws.busy || busy) return;
       try {
         const bmp = it.out ? await createImageBitmap(it.out) : await decode(it.file);
         imgCv.width = maskCv.width = bmp.width; imgCv.height = maskCv.height = bmp.height;
         imgCv.getContext('2d').drawImage(bmp, 0, 0); bmp.close?.();
         item = it; mode = 'brush'; warnedLarge = false; pad = createMaskPad(maskCv, imgCv, 20);
+        if (starPatch) pad.paintMask(starPatch.x, starPatch.y, starPatch.w, starPatch.h, starPatch.patch);
         $('#ue-title').textContent = it.file.name; $('#ue-dims').textContent = `${imgCv.width}×${imgCv.height}`;
-        setProgress(''); syncButtons(); dlg.showModal(); requestAnimationFrame(fitView);
+        setProgress(''); syncButtons(); dlg.showModal();
+        requestAnimationFrame(() => {
+          fitView();
+          if (starPatch) {
+            const r = stage.getBoundingClientRect();
+            zoom = clampZ(Math.max(3, zoom * 3));
+            tx = r.width / 2 - (starPatch.x + starPatch.w / 2) * zoom;
+            ty = r.height / 2 - (starPatch.y + starPatch.h / 2) * zoom;
+            applyTf();
+          }
+        });
       } catch (err) { console.error(err); toast(`Không mở được ảnh: ${err?.message || err}`); }
     },
   };

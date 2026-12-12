@@ -1,5 +1,6 @@
 // Nhận diện NCC & khôi phục logo spark ✦ Gemini (V1/V2) bằng reverse alpha blending.
 // Module JS thuần (không dùng DOM): chạy trong Web Worker và script kiểm thử Node.
+import { refineRemoval } from './refine.js';
 
 export const ALPHA_MIN = 0.002, ALPHA_MAX = 0.99, NCC_THRESHOLD = 0.35, SEARCH_RADIUS = 8;
 export const ASSETS = { v1_48: ['bg_48.png', 48], v1_96: ['bg_96.png', 96], v2_36: ['bg_v2_36.png', 36], v2_96: ['bg_v2_96.png', 96] };
@@ -47,7 +48,7 @@ export function getCandidates(w, h, mode = 'auto') {
 export function getRoiBounds(w, h, mode = 'auto') {
   const cands = getCandidates(w, h, mode);
   if (!cands.length) return null;
-  const pad = SEARCH_RADIUS + 2;
+  const pad = SEARCH_RADIUS + 12;
   let x1 = w, y1 = h, x2 = 0, y2 = 0;
   for (const c of cands) { x1 = Math.min(x1, Math.max(0, c.x - pad)); y1 = Math.min(y1, Math.max(0, c.y - pad)); x2 = Math.max(x2, Math.min(w, c.x + c.size + pad)); y2 = Math.max(y2, Math.min(h, c.y + c.size + pad)); }
   return { x: x1, y: y1, w: x2 - x1, h: y2 - y1 };
@@ -177,7 +178,7 @@ function applyRemoval(rgba, roiW, roiH, rx, ry, s, alpha, gain, smooth) {
   }
 }
 
-export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, profile = 'auto', force = false, smooth = true }, templates) {
+export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, profile = 'auto', force = false, smooth = true, diffuse = false }, templates) {
   const cands = getCandidates(imgW, imgH, profile);
   if (!cands.length) return { detected: false, score: 0 };
   const luma = new Float32Array(roiW * roiH), minC = new Float32Array(roiW * roiH);
@@ -191,6 +192,6 @@ export function processGeminiRoi(rgba, { roiX, roiY, roiW, roiH, imgW, imgH, pro
   if (!best || (best.score < NCC_THRESHOLD && !force)) return { detected: false, score: best?.score || 0 };
   const passed = best.score >= NCC_THRESHOLD, useSnap = passed || best.score >= 0.25;
   const rx = useSnap ? best.rx : best.cx, ry = useSnap ? best.ry : best.cy;
-  applyRemoval(rgba, roiW, roiH, rx, ry, best.cand.size, best.alpha, useSnap ? bestGain(luma, roiW, rx, ry, best.cand.size, best.alpha) : 1, smooth);
-  return { detected: true, forced: !passed, profile: best.cand.profile, size: best.cand.size, score: best.score, x: roiX + rx, y: roiY + ry };
+  const ref = refineRemoval(rgba, luma, roiW, roiH, { size: best.cand.size, rx, ry, alpha: best.alpha, tpl: best.cand.tpl, useSnap }, templates[best.cand.tpl], { resizeAlpha, bestGain, applyRemoval }, { passed, smooth, diffuse });
+  return { detected: true, forced: !passed, profile: best.cand.profile, tpl: best.cand.tpl, size: ref.size, score: best.score, x: roiX + ref.rx, y: roiY + ref.ry, dx: ref.dx, dy: ref.dy, residual: ref.residual, hasHalo: ref.hasHalo };
 }

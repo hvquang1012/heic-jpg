@@ -236,6 +236,7 @@
             </select>
           </label>
           <label class="check"><input type="checkbox" id="u-smooth" checked data-persist> Làm mịn viền (ảnh đã nén)</label>
+          <label class="check"><input type="checkbox" id="u-ai-fix" checked data-persist> Vá viền sót bằng AI (khi đã có model)</label>
           <label class="check"><input type="checkbox" id="u-force"> Ép xoá cả loạt (bỏ qua ngưỡng)</label>
           <p class="hint">Tự nhận diện logo góc phải dưới và khôi phục điểm ảnh gốc bằng reverse alpha blending.</p>
         </fieldset>
@@ -259,7 +260,7 @@
           <label class="row"><span>Chất lượng <output id="u-quality-val">95</output></span>
             <input type="range" id="u-quality" min="60" max="100" value="95" data-persist>
           </label>
-          <p class="hint">Mặc định xuất PNG để giữ nguyên vùng ảnh đã khôi phục.</p>
+          <p class="hint">PNG giữ nguyên 100% pixel ngoài vùng logo; JPG/WEBP sẽ nén lại cả ảnh.</p>
         </fieldset>
         <p class="hint">Chỉ dùng cho ảnh/video bạn tự tạo hoặc có quyền. Công cụ chỉ xoá logo hiển thị, không xoá SynthID. EXIF &amp; vị trí GPS luôn được xoá.</p>
       </aside>
@@ -295,11 +296,14 @@
   <dialog id="compare">
     <div class="compare-head">
       <b id="compare-title"></b>
-      <button type="button" class="btn ghost small" id="compare-close">Đóng ✕</button>
+      <div class="compare-actions">
+        <button type="button" class="btn ghost small hidden" id="compare-zoom-logo">Phóng góc logo</button>
+        <button type="button" class="btn ghost small" id="compare-close">Đóng ✕</button>
+      </div>
     </div>
     <div class="compare-box">
       <img id="compare-after" alt="Sau">
-      <img id="compare-before" alt="Trước">
+      <div class="compare-clip" id="compare-clip"><img id="compare-before" alt="Trước"></div>
       <div class="compare-line"></div>
       <span class="tag left">Gốc</span><span class="tag right">Đã nén</span>
       <input type="range" id="compare-range" min="0" max="100" value="50" aria-label="So sánh">

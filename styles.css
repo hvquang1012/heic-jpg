@@ -249,9 +249,11 @@ input[type=checkbox], input[type=radio] { accent-color: var(--primary); width: 1
 /* ---------- Compare dialog ---------- */
 dialog { border: 0; border-radius: 28px; padding: 16px; background: var(--card); color: var(--text); width: min(1100px, calc(100vw - 32px)); box-shadow: 0 30px 80px rgba(20, 10, 90, .35); }
 dialog::backdrop { background: rgba(22, 22, 63, .6); backdrop-filter: blur(4px); }
-.compare-head { display: flex; justify-content: space-between; align-items: center; margin: 2px 4px 12px; font-size: 16px; }
+.compare-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin: 2px 4px 12px; font-size: 16px; }
+.compare-actions { display: flex; align-items: center; gap: 6px; }
 .compare-box { position: relative; height: min(75vh, 800px); background: repeating-conic-gradient(var(--card-2) 0 25%, var(--card) 0 50%) 0 0 / 20px 20px; border-radius: 20px; overflow: hidden; }
-.compare-box img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.compare-clip { position: absolute; inset: 0; overflow: hidden; }
+.compare-box img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; transform-origin: 0 0; }
 .compare-line { position: absolute; top: 0; bottom: 0; width: 3px; background: #fff; box-shadow: 0 0 10px rgba(67, 56, 202, .6); transform: translateX(-1.5px); pointer-events: none; }
 .compare-line::after { content: '⇆'; position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); width: 38px; height: 38px; border-radius: 50%; background: var(--grad); color: #fff; display: grid; place-items: center; font-weight: 800; box-shadow: 0 6px 16px rgba(67, 56, 202, .5); }
 .compare-box input[type=range] { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: ew-resize; margin: 0; }

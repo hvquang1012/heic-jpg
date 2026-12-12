@@ -4,30 +4,19 @@ import { EXT, ACCEPT, updateStats, filesFromDrop } from '../workspace.js';
 import { baseName, uniquePath } from '../rename.js';
 import { openCompare } from '../compare.js';
 import { exportZip } from '../export.js';
-import { ASSETS, getRoiBounds } from './gemini.js';
+import { ASSETS, getRoiBounds, resizeAlpha } from './gemini.js';
+import { loadMainTemplates, buildStarMaskBox } from './refine.js';
+import { checkModelCached } from './model-cache.js';
 import { bindManualUnmark } from './editor.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
 
 const CONCURRENCY = 3;
 const geminiPool = createPool(new URL('./gemini.worker.js', import.meta.url), Math.min(3, navigator.hardwareConcurrency || 2));
-let fallbackTemplates = null;
-
-// Dự phòng cho trình duyệt cũ không hỗ trợ OffscreenCanvas 2D trong Web Worker
-async function getFallbackTemplates() {
-  if (typeof OffscreenCanvas !== 'undefined') return undefined;
-  return (fallbackTemplates ||= await Promise.all(Object.entries(ASSETS).map(async ([k, [file, size]]) => {
-    const res = await fetch(`assets/unmark/${file}`); if (!res.ok) throw new Error(`Không tải được alpha map ${file}`);
-    const bmp = await createImageBitmap(await res.blob());
-    const c = Object.assign(document.createElement('canvas'), { width: size, height: size }), ctx = c.getContext('2d');
-    ctx.drawImage(bmp, 0, 0, size, size); bmp.close();
-    const { data } = ctx.getImageData(0, 0, size, size); c.width = c.height = 0;
-    return [k, { size, data: Float32Array.from({ length: size * size }, (_, p) => Math.max(data[p * 4], data[p * 4 + 1], data[p * 4 + 2]) / 255) }];
-  })).then(Object.fromEntries));
-}
+const getFallbackTemplates = () => (typeof OffscreenCanvas !== 'undefined' ? undefined : loadMainTemplates(ASSETS));
 
 const unmarkOptions = () => ({
-  profile: $('#u-profile').value, smooth: $('#u-smooth').checked, force: $('#u-force').checked,
-  type: $('input[name=u-format]:checked').value, quality: +$('#u-quality').value,
+  profile: $('#u-profile').value, smooth: $('#u-smooth').checked, aiFix: $('#u-ai-fix').checked,
+  force: $('#u-force').checked, type: $('input[name=u-format]:checked').value, quality: +$('#u-quality').value,
 });
 
 class UnmarkWorkspace {
@@ -56,13 +45,14 @@ class UnmarkWorkspace {
     dz.addEventListener('drop', async (e) => this.add(await filesFromDrop(e.dataTransfer)));
     $('.start', r).onclick = () => this.run(); $('.clear', r).onclick = () => this.clear();
     $('.zip', r).onclick = () => { this.assignNames(); exportZip(this.doneItems(), 'anh-xoa-logo'); };
-    this.list.addEventListener('click', (e) => {
+    this.list.addEventListener('click', async (e) => {
       const btn = e.target.closest('button[data-act]'), it = btn && this.items.find((i) => i.id === +btn.closest('.file-row').dataset.id);
       if (!it) return;
       if (btn.dataset.act === 'remove') this.remove(it);
       else if (btn.dataset.act === 'force') this.forceOne(it);
       else if (btn.dataset.act === 'manual') this.manual.open(it);
-      else if (btn.dataset.act === 'compare') openCompare(it, {}, 'Đã xoá logo');
+      else if (btn.dataset.act === 'fix-halo' && it.logo) this.manual.open(it, { starPatch: await buildStarMaskBox(it.logo, ASSETS, resizeAlpha) });
+      else if (btn.dataset.act === 'compare') openCompare(it, { logo: it.logo }, 'Đã xoá logo');
     });
   }
 
@@ -116,6 +106,7 @@ class UnmarkWorkspace {
     if (it.out) {
       actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="compare">So sánh</button>');
       actions.appendChild(Object.assign(document.createElement('a'), { className: 'btn small', href: it.url, download: outName, textContent: 'Tải' }));
+      if (it.needAiFix && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="fix-halo">Còn viền? Vá bằng AI</button>');
     } else if (it.status === 'skipped' && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="force">Ép xoá</button>');
     if (it.status !== 'working' && !this.busy) actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="manual">Tô tay</button>');
     if (it.status !== 'working') actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost icon" data-act="remove" title="Xoá">✕</button>');
@@ -123,19 +114,20 @@ class UnmarkWorkspace {
   }
 
   async process(it, o, forceOverride = false) {
-    it.status = 'working'; it.error = it.note = it.badge = ''; this.render();
+    it.status = 'working'; it.error = it.note = it.badge = ''; it.needAiFix = false; it.logo = null; this.render();
     let cv = null;
     try {
       const bmp = await decode(it.file), w = bmp.width, h = bmp.height;
       const ctx = (cv = Object.assign(document.createElement('canvas'), { width: w, height: h })).getContext('2d');
       ctx.drawImage(bmp, 0, 0); bmp.close?.();
       const roi = getRoiBounds(w, h, o.profile), templates = await getFallbackTemplates();
+      const canAi = o.aiFix && !!(await checkModelCached());
       let res = { detected: false, score: 0 };
       if (roi) {
         const imgData = ctx.getImageData(roi.x, roi.y, roi.w, roi.h);
         res = await geminiPool.run({
           buffer: imgData.data.buffer, roiX: roi.x, roiY: roi.y, roiW: roi.w, roiH: roi.h,
-          imgW: w, imgH: h, profile: o.profile, force: o.force || forceOverride, smooth: o.smooth, templates,
+          imgW: w, imgH: h, profile: o.profile, force: o.force || forceOverride, smooth: o.smooth, diffuse: !canAi, templates,
         }, [imgData.data.buffer]);
       }
       if (!res.detected) {
@@ -144,11 +136,19 @@ class UnmarkWorkspace {
         Object.assign(it, { out: null, outType: null, width: w, height: h, status: 'skipped', score: res.score, note: `Không thấy logo (NCC ${res.score.toFixed(2)})` });
       } else {
         ctx.putImageData(new ImageData(new Uint8ClampedArray(res.buffer), roi.w, roi.h), roi.x, roi.y);
+        const logo = { x: res.x, y: res.y, dx: res.dx || 0, dy: res.dy || 0, size: res.size, tpl: res.tpl, profile: res.profile, residual: res.residual };
+        let aiFixed = false;
+        if (res.hasHalo && canAi) {
+          try { const { repairHaloWithAi } = await import('./inpaint.js'); await repairHaloWithAi(cv, logo, this.manual.setAiText); aiFixed = true; }
+          catch (e) { console.warn('Vá viền AI lỗi, giữ bản reverse alpha:', e); }
+        }
         const enc = await encode(cv, o.type, { level: o.type === 'image/png' ? 'none' : 'custom', quality: o.quality });
         if (it.url) URL.revokeObjectURL(it.url);
         Object.assign(it, {
           out: enc.blob, outType: o.type, url: URL.createObjectURL(enc.blob), width: w, height: h, status: 'done',
-          score: res.score, badge: res.forced ? 'Đã ép xoá' : 'Đã xoá', note: `${res.profile} ${res.size}px, độ tin cậy ${res.score.toFixed(2)}`,
+          score: res.score, logo, residual: res.residual, needAiFix: Boolean(res.hasHalo && !aiFixed),
+          badge: aiFixed ? 'Đã xoá + vá AI' : (res.forced ? 'Đã ép xoá' : 'Đã xoá'),
+          note: `${res.profile} ${res.size}px, độ tin cậy ${res.score.toFixed(2)}`,
         });
       }
     } catch (err) {

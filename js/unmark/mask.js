@@ -45,9 +45,7 @@ export function extractClusters(maskAlpha, imgW, imgH, dilatePx = 8, featherPx =
   }
   const scan = (id, rx0, ry0, rx1, ry1) => {
     let x0 = imgW, y0 = imgH, x1 = 0, y1 = 0;
-    for (let y = ry0; y < ry1; y++) for (let x = rx0, ty = (y >> 4) * tw, sr = y * imgW; x < rx1; x++) {
-      if (maskAlpha[sr + x] && compId[ty + (x >> 4)] === id) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1); }
-    }
+    for (let y = ry0; y < ry1; y++) for (let x = rx0, ty = (y >> 4) * tw, sr = y * imgW; x < rx1; x++) if (maskAlpha[sr + x] && compId[ty + (x >> 4)] === id) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1); }
     return x0 < x1 ? [x0, y0, x1, y1] : null;
   };
 
@@ -96,21 +94,16 @@ export function extractClusters(maskAlpha, imgW, imgH, dilatePx = 8, featherPx =
 // Lưu / dựng lại mask theo % kích thước ảnh để áp cho loạt ảnh cùng kích thước
 export function serializeMaskPct(alpha, w, h) {
   let x0 = w, y0 = h, x1 = 0, y1 = 0;
-  for (let y = 0; y < h; y++) for (let x = 0, row = y * w; x < w; x++) if (alpha[row + x]) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1); }
+  for (let y = 0; y < h; y++) for (let x = 0, r = y * w; x < w; x++) if (alpha[r + x]) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x + 1); y1 = Math.max(y1, y + 1); }
   if (x0 >= x1) return null;
   const bw = x1 - x0, bh = y1 - y0, patch = new Uint8Array(bw * bh);
   for (let y = 0; y < bh; y++) patch.set(alpha.subarray((y0 + y) * w + x0, (y0 + y) * w + x1), y * bw);
   return { refW: w, refH: h, x: x0, y: y0, fx: x0 / w, fy: y0 / h, fw: bw / w, fh: bh / h, bw, bh, patch };
 }
-
 export function rasterizeMaskPct(tpl, w, h) {
-  const out = new Uint8Array(w * h);
-  const x0 = Math.max(0, Math.round(tpl.fx * w)), y0 = Math.max(0, Math.round(tpl.fy * h));
+  const out = new Uint8Array(w * h), x0 = Math.max(0, Math.round(tpl.fx * w)), y0 = Math.max(0, Math.round(tpl.fy * h));
   const dw = Math.min(w - x0, Math.max(1, Math.round(tpl.fw * w))), dh = Math.min(h - y0, Math.max(1, Math.round(tpl.fh * h)));
-  for (let y = 0; y < dh; y++) {
-    const sy = Math.min(tpl.bh - 1, Math.floor((y + 0.5) * tpl.bh / dh)) * tpl.bw;
-    for (let x = 0, dr = (y0 + y) * w + x0; x < dw; x++) out[dr + x] = tpl.patch[sy + Math.min(tpl.bw - 1, Math.floor((x + 0.5) * tpl.bw / dw))] ? 255 : 0;
-  }
+  for (let y = 0; y < dh; y++) for (let x = 0, sy = Math.min(tpl.bh - 1, Math.floor((y + 0.5) * tpl.bh / dh)) * tpl.bw, dr = (y0 + y) * w + x0; x < dw; x++) out[dr + x] = tpl.patch[sy + Math.min(tpl.bw - 1, Math.floor((x + 0.5) * tpl.bw / dw))] ? 255 : 0;
   return out;
 }
 
@@ -157,6 +150,12 @@ export function createMaskPad(canvas, imgCanvas, maxSteps = 20) {
       const before = readBuf(cur, box);
       ctx.save(); ctx.globalCompositeOperation = 'source-over'; ctx.fillStyle = '#ef4444'; ctx.fillRect(box.x, box.y, box.w, box.h); ctx.restore();
       const after = getAlphaRect(ctx, box.x, box.y, box.w, box.h); writeBuf(cur, box, after); push({ kind: 'mask', ...box, before, after });
+    },
+    paintMask(x, y, bw, bh, patch) {
+      const box = clipBox(x, y, x + bw, y + bh); if (!box) return;
+      const before = readBuf(cur, box), after = before.slice();
+      for (let r = 0; r < box.h; r++) for (let c = 0; c < box.w; c++) if (patch[(box.y - y + r) * bw + (box.x - x + c)]) after[r * box.w + c] = 255;
+      putAlphaRect(ctx, box.x, box.y, box.w, box.h, after); writeBuf(cur, box, after); push({ kind: 'mask', ...box, before, after });
     },
     paintCorner(profile = 'auto') {
       const cands = getCandidates(w, h, profile), c = cands.length ? cands[presetIdx++ % cands.length] : { profile: 'Góc', size: Math.min(64, w, h), x: Math.max(0, w - 72), y: Math.max(0, h - 72) };

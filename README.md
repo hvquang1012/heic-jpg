@@ -71,6 +71,8 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
 
 ### Tab “Xoá logo” (Gemini ✦ tự động & Tô tay AI)
 - **Tự động (Gemini ✦ – mặc định)**: tự nhận diện và xoá logo spark ✦ góc phải dưới trên ảnh Gemini (cả bản **V2 / 3.5+** lẫn bản **V1 cũ**) bằng *reverse alpha blending* (khôi phục điểm ảnh gốc, không cần tô tay). Dùng điểm tương quan **NCC** (ngưỡng 0.35) để tự bỏ qua ảnh không phải Gemini (ảnh iPhone, JPG thường không bị thay đổi); có chọn tay phiên bản V2/V1, nút **Ép xoá** và tuỳ chọn **Làm mịn viền** (mặc định bật).
+- **Khớp tinh & vá viền sót (ảnh đã resize/nén lại)**: tự khớp tinh kích thước (`s−3…s+3`) và lệch nửa pixel (`±0.5 px`), đo residual viền quanh sao ✦. Nếu vẫn còn viền mảnh: khi đã có model LaMa (local hoặc Cache Storage, không tự tải khi chạy loạt) và bật **Vá viền sót bằng AI**, công cụ tự vá cục bộ đúng hình sao ✦ (nới 8 px, mờ mép 1 px, nhãn *Đã xoá + vá AI*); nếu chưa có model thì chạy vá khuếch tán 30 lượt và hiện nút **Còn viền? Vá bằng AI** mở editor với mask sao ✦ tô sẵn.
+- **So sánh & giữ pixel gốc**: xuất **PNG** (mặc định) giữ nguyên 100% pixel ngoài vùng logo; **JPG 95** (MozJPEG) / **WEBP** (libwebp) sẽ nén lại cả ảnh. Hộp thoại **So sánh** có nút **Phóng góc logo** (zoom 300% vào vị trí logo) để kiểm tra viền. Luôn bấm **So sánh** kiểm tra kết quả trước khi dùng.
 - **Tô tay (AI inpainting – LaMa 512×512)**: bấm nút **Tô tay** ở từng dòng ảnh để xoá logo/chữ bất kỳ bằng AI chạy hoàn toàn trên máy (ưu tiên **WebGPU**, tự rơi về **CPU / WASM** nếu trình duyệt chưa hỗ trợ). Hỗ trợ cọ chỉnh cỡ (phím `[` `]`), tẩy, Hoàn tác / Làm lại (`⌘/Ctrl+Z`, `⇧⌘/Ctrl+Z`), phóng to/kéo (`Space` + kéo, cuộn chuột / pinch), nút nhanh **Chọn góc phải dưới**. Chỉ thay đổi điểm ảnh bên trong vùng tô (feather 4 px), phần ngoài mask giữ nguyên 100%.
 - **Áp mask cho cả loạt**: sau khi tô & áp dụng cho 1 ảnh, mask được lưu theo % kích thước để bấm **Áp mask cho cả loạt** xử lý tuần tự mọi ảnh cùng kích thước trong danh sách.
 - **Model AI & chạy offline hoàn toàn**: lần đầu bấm *Xoá vùng tô*, trình duyệt sẽ hỏi xác nhận tải 1 lần model LaMa (`lama_int4_int8_r4.onnx`, ~37 MB) từ Hugging Face rồi lưu vào Cache Storage để các lần sau dùng offline. Nếu muốn chạy 100% offline ngay từ lần đầu qua `start.command`, tải sẵn file model vào `vendor/models/`:
@@ -78,7 +80,7 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
   mkdir -p vendor/models
   curl -L -o vendor/models/lama_int4_int8_r4.onnx https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx
   ```
-- Xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`. Luôn bấm **So sánh** kiểm tra kết quả trước khi dùng.
+- Xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`.
 - Xử lý chạy trong Web Worker; EXIF & GPS luôn bị xoá. *Chỉ dùng cho ảnh bạn tự tạo hoặc có quyền; công cụ chỉ xoá logo hiển thị, không xoá SynthID.*
 
 Tuỳ chọn được ghi nhớ cho lần mở sau.
@@ -100,6 +102,7 @@ js/compare.js               hộp thoại so sánh trước / sau
 js/export.js                xuất ZIP và PDF gộp
 js/unmark/ui.js             tab Xoá logo: nhận file, hàng đợi Worker, so sánh, tải ZIP -clean
 js/unmark/gemini.js         nhận diện NCC, vị trí V1/V2, reverse alpha blending, làm mịn viền
+js/unmark/refine.js         khớp tinh size/sub-pixel, đo residual viền, vá khuếch tán & mask sao ✦ AI
 js/unmark/gemini.worker.js  chạy xoá logo Gemini trong Web Worker
 js/unmark/editor.js         hộp thoại Tô tay: canvas ảnh + mask, cọ/tẩy, zoom/pan, phím tắt
 js/unmark/mask.js           cọ/tẩy, Undo/Redo theo patch, dilate, tách cụm, feather, mask %
