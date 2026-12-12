@@ -65,6 +65,36 @@ function initXmasToggle() {
   };
 }
 
+const TAB_COPY = {
+  convert: {
+    title: 'Chuyển đổi ảnh hàng loạt',
+    tagline: 'HEIC, DNG → JPG · PNG · WEBP · PDF, đóng logo Minh Đức & đổi tên chuẩn SEO.',
+  },
+  compress: {
+    title: 'Nén ảnh nhẹ vẫn sắc nét',
+    tagline: 'Giảm tối đa dung lượng JPG, PNG, WEBP, HEIC, DNG mà mắt thường khó thấy khác biệt.',
+  },
+  unmark: {
+    title: 'Xoá logo & watermark AI',
+    tagline: 'Tự nhận diện & gỡ sạch logo Gemini ✦ hoặc tô xoá chữ, chi tiết thừa ngay trên máy.',
+  },
+};
+
+function updateHeroCopy(tab) {
+  const copy = TAB_COPY[tab] || TAB_COPY.convert;
+  const titleEl = $('#hero-title');
+  const tagEl = $('#hero-tagline');
+  const box = $('#hero-text');
+  if (!titleEl || !tagEl || titleEl.textContent === copy.title) return;
+  titleEl.textContent = copy.title;
+  tagEl.textContent = copy.tagline;
+  if (box) {
+    box.classList.remove('switching');
+    void box.offsetWidth;
+    box.classList.add('switching');
+  }
+}
+
 function initTabs() {
   $$('.tab').forEach((b) => (b.onclick = () => {
     $$('.tab').forEach((x) => {
@@ -73,6 +103,7 @@ function initTabs() {
       x.setAttribute('aria-selected', String(on));
     });
     $$('.panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${b.dataset.tab}`));
+    updateHeroCopy(b.dataset.tab);
   }));
 }
 

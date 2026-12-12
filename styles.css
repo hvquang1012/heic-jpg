@@ -273,8 +273,11 @@ button, input, select, textarea { font-family: inherit; }
 .privacy { margin-left: auto; font-size: 13px; font-weight: 600; background: rgba(255, 255, 255, .14); padding: 7px 14px; border-radius: 999px; white-space: nowrap; }
 
 .hero-body { position: relative; z-index: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; flex-wrap: wrap; max-width: 1280px; margin: 0 auto; padding: 18px 24px 4px; }
-.hero-text h1 { margin: 0; font-size: clamp(28px, 3.6vw, 42px); line-height: 1.12; font-weight: 800; letter-spacing: -1px; }
-.hero-text p { margin: 10px 0 0; font-size: 15px; opacity: .85; max-width: 520px; }
+.hero-text { min-width: 0; flex: 1 1 380px; }
+.hero-text.switching { animation: hero-fade .18s ease-out; }
+@keyframes hero-fade { from { opacity: .45; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+.hero-text h1 { margin: 0; font-size: clamp(21px, 2.85vw, 36px); line-height: 1.22; font-weight: 800; letter-spacing: .2px; word-spacing: 2px; white-space: nowrap; }
+.hero-text p { margin: 8px 0 0; font-size: 15px; opacity: .88; max-width: 580px; }
 .stats { display: grid; grid-template-columns: repeat(3, minmax(120px, 1fr)); gap: 12px; }
 .stat { background: rgba(255, 255, 255, .13); border: 1px solid rgba(255, 255, 255, .18); border-radius: 20px; padding: 14px 18px; backdrop-filter: blur(8px); min-width: 0; }
 .stat b { display: block; font-size: 26px; font-weight: 800; letter-spacing: -.5px; line-height: 1.15; white-space: nowrap; }
@@ -548,6 +551,8 @@ dialog::backdrop { background: rgba(22, 22, 63, .6); backdrop-filter: blur(4px);
   .tab { flex: 1; padding: 8px 6px; font-size: 12.5px; white-space: nowrap; gap: 4px; }
   .tab-count { font-size: 10.5px; padding: 1px 5px; }
   .hero-body { padding: 10px 16px 0; }
+  .hero-text { flex-basis: 100%; }
+  .hero-text h1 { font-size: clamp(19px, 5.2vw, 24px); letter-spacing: .15px; word-spacing: 1.5px; }
   .hero-text p { font-size: 14px; }
   .stats { gap: 8px; grid-template-columns: repeat(3, 1fr); }
   .stat { padding: 10px 12px; border-radius: 16px; }
