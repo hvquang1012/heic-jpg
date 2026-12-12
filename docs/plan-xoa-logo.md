@@ -12,9 +12,9 @@ Thêm tab thứ 3 **"Xoá logo"** vào MD Studio:
 | Việc | Trạng thái |
 |---|---|
 | Bước 1 – reverse alpha Gemini | ✅ đã merge vào `main` |
-| Bước 2 – Tô tay + LaMa | ✅ đã code, **còn sửa 3 lỗi review** (mục *Bước 2 → Sửa sau review*) |
-| Bước 1b – Khớp tinh + vá viền sót bằng LaMa | ⏳ làm tiếp theo (lỗi thực tế: xoá xong còn viền trắng ✦) |
-| Bước 3 – Video | ⏳ sau Bước 1b |
+| Bước 2 – Tô tay + LaMa | ✅ đã merge vào `main` (đã sửa lỗi review) |
+| Bước 1b – Khớp tinh + vá viền sót bằng LaMa | ✅ đã merge vào `main` (đo viền theo cạnh logo, quét cỡ theo gradient cạnh cho logo lệch bảng vị trí; test: `node tools/test-unmark.mjs`) |
+| Bước 3 – Video | ⏳ làm tiếp theo |
 
 ## Nguyên tắc chung (học từ pipeline OpenClaw)
 - **Chỉ đụng ô vá quanh logo**, dán lại lên ảnh/khung gốc chưa sửa; ngoài ô vá phải giống gốc từng pixel (PSNR = ∞ khi xuất PNG). Không lọc/nén lại cả ảnh chỉ để xoá logo.
