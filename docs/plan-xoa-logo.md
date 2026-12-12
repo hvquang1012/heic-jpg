@@ -8,6 +8,22 @@ Thêm tab thứ 3 **"Xoá logo"** vào MD Studio:
 2. **Bước 2**: xoá logo / chữ bất kỳ bằng AI inpainting (người dùng tô vùng) – LaMa / MI-GAN chạy WebGPU.
 3. **Bước 3**: xoá logo trên video Veo / Flow (reverse alpha từng khung hình, giữ nguyên âm thanh).
 
+## Tiến độ (cập nhật 12/2026)
+| Việc | Trạng thái |
+|---|---|
+| Bước 1 – reverse alpha Gemini | ✅ đã merge vào `main` |
+| Bước 2 – Tô tay + LaMa | ✅ đã code, **còn sửa 3 lỗi review** (mục *Bước 2 → Sửa sau review*) |
+| Bước 1b – Khớp tinh + vá viền sót bằng LaMa | ⏳ làm tiếp theo (lỗi thực tế: xoá xong còn viền trắng ✦) |
+| Bước 3 – Video | ⏳ sau Bước 1b |
+
+## Nguyên tắc chung (học từ pipeline OpenClaw)
+- **Chỉ đụng ô vá quanh logo**, dán lại lên ảnh/khung gốc chưa sửa; ngoài ô vá phải giống gốc từng pixel (PSNR = ∞ khi xuất PNG). Không lọc/nén lại cả ảnh chỉ để xoá logo.
+- **Mask đúng hình logo** (sao ✦ / chữ "Veo") thay vì khung vuông; nới 6–10 px để bắt viền do nén (chroma bleed), mờ mép 1 px.
+- **Không inpaint chồng lên bản đã xử lý**: hỏng thì làm lại từ file gốc. Không ghi đè file gốc (xuất `-clean`).
+- **QA bằng mắt có công cụ**: zoom 300% vào góc logo; với video xem contact sheet nhiều mốc thời gian, không chỉ vài khung.
+- Không dùng kiểu `delogo` (nội suy khung vuông) làm mặc định: để lại vệt mờ. Reverse alpha khôi phục đúng pixel gốc nên luôn chạy trước; LaMa chỉ vá phần còn sót.
+- Pipeline OpenClaw chạy Python/OpenCV/ffmpeg/MPS trên Mac; MD Studio chạy trong trình duyệt → thay bằng Web Worker + onnxruntime-web (WebGPU) + WebCodecs/mediabunny. Chỉ lấy ý tưởng, không port code Python.
+
 ## Ràng buộc bắt buộc (giữ đúng kiến trúc hiện tại)
 - **Vanilla JS, ES modules, không bundler, không npm build.** Thư viện ngoài copy vào `vendor/` (như các lib hiện có), import bằng đường dẫn tương đối.
 - **Chạy 100% trên máy, không upload.** Không gọi API ngoài. Ngoại lệ duy nhất: model AI ở bước 2 được tải 1 lần rồi cache (xem bước 2).
@@ -27,7 +43,11 @@ js/unmark/gemini.worker.js bước 1: chạy gemini.js trong worker (batch)
 js/unmark/mask.js          bước 2: canvas tô/xoá mask, cọ, undo
 js/unmark/inpaint.worker.js bước 2: onnxruntime-web + model, crop→512→inpaint→dán lại
 js/unmark/model-cache.js   bước 2: tải model 1 lần, lưu Cache Storage, báo tiến độ
-js/unmark/video.js         bước 3: demux → decode → xử lý khung → encode → mux
+js/unmark/editor.js        bước 2: hộp thoại Tô tay (cọ, zoom/pan, áp cả loạt)
+js/unmark/inpaint.js       bước 2: cắt cụm → worker LaMa → feather, dán lại
+js/unmark/refine.js        bước 1b: khớp size/sub-pixel, đo residual viền, mask hình sao
+js/unmark/video.js         bước 3: điều phối UI video, tiến độ, huỷ, contact sheet
+js/unmark/video.worker.js  bước 3: demux → decode → xử lý ô vá → encode → mux
 assets/unmark/             alpha map PNG (bg_48, bg_96, bg_v2_36, bg_v2_96, veo_*)
 vendor/onnxruntime-web/    bước 2
 vendor/mediabunny/         bước 3
@@ -86,6 +106,30 @@ Alpha map resize (INTER_AREA ≈ `drawImage` chất lượng cao) đúng cỡ lo
 
 ---
 
+## Bước 1b – Khớp tinh + vá viền sót (lai reverse alpha + LaMa)
+
+### Vấn đề
+Ảnh đã bị resize / chụp màn hình / nén lại sau khi tải từ Gemini/Flow → logo lệch 1–3 px hoặc nửa pixel so với alpha map. Reverse alpha xoá sạch ruột ✦ nhưng **còn viền trắng mảnh**. Đã thấy trên ảnh thật của người dùng và mẫu `20260608-7`, `20260729-issue118`.
+
+### Xử lý (sau khi Bước 1 đã chọn được ứng viên ≥ 0.35)
+1. **Khớp tinh** (`refine.js`): thử size `s-3…s+3` và lệch ±0.5 px (nội suy song tuyến alpha). Mỗi biến thể chạy reverse alpha trên bản sao ô vá, chấm **residual viền** = trung bình `|luma − nền median 7×7|` trên vòng `0.02 < α < 0.35` (nới 2 px). Chọn biến thể residual nhỏ nhất, chỉ nhận nếu giảm ≥ 20% so với size gốc.
+2. **Vá viền sót** nếu residual cuối > ~4/255:
+   - Có model LaMa (local / Cache Storage – kiểm bằng `checkModelCached`, **không tự tải model khi chạy loạt**): mask = hình sao từ alpha map tại vị trí đã khớp (`α > 0.01`), nới 8 px, mờ mép 1 px → `inpaintCanvas` chỉ trên ô quanh logo.
+   - Chưa có model: vá khuếch tán (lặp ~30 lượt trung bình 4 lân cận, chỉ trên pixel vòng viền) + nút **"Còn viền? Vá bằng AI"** mở editor Bước 2 với mask hình sao tô sẵn.
+3. Tuỳ chọn mới (data-persist): **"Vá viền sót bằng AI (khi đã có model)"**, mặc định bật. Badge: *Đã xoá* / *Đã xoá + vá AI*.
+4. Worker trả thêm `x, y, size, profile, residual` → lưu vào item để dựng mask và zoom.
+
+### QA & giữ pixel gốc
+- Chỉ `putImageData` đúng ô vá. Kiểm (dev): xuất PNG thì pixel ngoài ô vá khác gốc = 0 (đã đo Bước 1: đạt).
+- Hint định dạng xuất: *"PNG giữ nguyên 100% pixel ngoài vùng logo; JPG/WEBP sẽ nén lại cả ảnh."*
+- `compare.js`: nút **"Phóng góc logo"** (zoom 300% vào ô logo theo `x/y/size` của item).
+
+### Tiêu chí xong
+- [ ] Mẫu GargantuaX (đặc biệt `20260608-7`, `20260729-issue118`) + ảnh Gemini resize 90%/110% + nén JPG 80 → zoom 300% không còn viền.
+- [ ] Ảnh không có logo vẫn *Không thấy logo*, không đổi pixel nào; ngưỡng NCC 0.35 giữ nguyên.
+
+---
+
 ## Bước 2 – Xoá logo / chữ bất kỳ (AI inpainting)
 
 ### Model
@@ -111,12 +155,19 @@ Alpha map resize (INTER_AREA ≈ `drawImage` chất lượng cao) đúng cỡ lo
 - [ ] Lần 2 mở lại dùng model từ cache, không tải lại.
 - [ ] Nút "Xoá Gemini tự động" (bước 1) vẫn là cách mặc định; inpainting là chế độ "Tô tay".
 
+### Sửa sau review (bắt buộc trước khi merge)
+1. `mask.js` `applyStep`: Undo phải ghi `imgPatches` theo **thứ tự ngược** (2 khung crop chồng nhau làm Undo không trả lại ảnh gốc ở vùng giao).
+2. `mask.js` `commitInpaint`: bỏ `prevAcc/nextAcc` toàn ảnh (24MP ≈ 48 MB/bước); chỉ lưu `acc` trong khung `maskBox`.
+3. `inpaint.worker.js`: không đoán thang output theo `max ≤ 1.5` (crop đen tuyền bị nhân 255 → chấm trắng); xác định 1 lần hoặc cố định `scale = 1` cho `lama_int4_int8_r4.onnx`.
+4. Nên sửa: chia cụm dài (cạnh dài > 2.5× cạnh ngắn) thành nhiều khung vuông thay vì ép méo về 512; cảnh báo vùng > 2048 px; không HEAD `vendor/models` trên GitHub Pages (lỗi 404 console); Space keyup `preventDefault` + `blur()`; áp loạt bỏ qua ảnh đã *Đã xoá (tô tay)*.
+
 ---
 
 ## Bước 3 – Video Veo / Flow
 
 ### Nguyên lý
-Giống bước 1, áp cho **từng khung hình**; vị trí logo cố định cả video.
+Giống bước 1, áp cho **từng khung hình**; vị trí logo cố định cả video → **1 mask / 1 vị trí cho cả clip**, chỉ xử lý ô vá quanh logo, ngoài ô vá giữ nguyên.
+Thứ tự ưu tiên: (1) reverse alpha từng khung (khôi phục pixel thật, nhanh) → (2) vá viền sót bằng mask hình sao/chữ + LaMa (chỉ khi cần) → (3) chế độ nhanh nội suy khung vuông kiểu `delogo` (chỉ là tuỳ chọn, có vệt mờ).
 
 ### Tài nguyên & tham khảo (MIT)
 `GargantuaX/gemini-watermark-remover`:
@@ -124,22 +175,29 @@ Giống bước 1, áp cho **từng khung hình**; vị trí logo cố định c
 - `src/video/videoWatermarkDetector.js`, `veoTextWatermarkTemplates.js` (chữ "Veo" bản cũ), `videoExport.js` – port sang JS thuần trong repo này.
 - Thư viện **mediabunny** (MPL-2.0) làm demux/mux MP4 + WebCodecs → copy bản ESM vào `vendor/mediabunny/`.
 
-### Luồng xử lý (`video.js`, chạy trong worker)
-1. Đọc MP4 bằng mediabunny → `VideoDecoder` (WebCodecs).
-2. **Nhận diện**: lấy 12 khung rải đều, NCC với các ứng viên vị trí; chọn ứng viên điểm cao nhất (tránh khung đầu fade-in).
-3. Mỗi khung: chỉ xử lý vùng ô logo (~100×100) bằng reverse alpha (có thể dùng WebGL shader cho nhanh) → `VideoEncoder` (H.264, bitrate ≈ bản gốc).
-4. **Âm thanh**: copy nguyên gói audio, không mã hoá lại.
-5. Giữ đúng số khung, FPS, thời lượng.
-6. Tuỳ chọn nâng cao: tinh chỉnh α từng khung (thử α×{0.9…1.1}, chọn mức làm vùng logo khớp nền xung quanh nhất), giới hạn thay đổi ±0.05 giữa 2 khung liên tiếp để không nhấp nháy.
-7. Không nhận diện được → cho người dùng tô vùng 1 lần, dùng MI-GAN (bước 2) cho từng khung.
+### Luồng xử lý (`video.worker.js`)
+1. **Đọc thông tin trước** (tương đương `ffprobe`): mediabunny lấy width, height, fps, thời lượng, codec, các track audio. Giữ đúng các giá trị này ở đầu ra.
+2. **Nhận diện**: lấy 12 khung rải đều (bỏ khung đầu fade-in), NCC với các ứng viên vị trí (Gemini ✦ và chữ "Veo"); chọn ứng viên điểm cao nhất. Điểm thấp → hiện khung giữa clip cho người dùng kéo khung / click tâm logo, hoặc tô mask 1 lần (editor Bước 2).
+3. **Mask cố định cả clip**: hình sao/chữ từ alpha map tại vị trí đã chọn, nới 6–10 px, mờ mép 1 px. Ô vá = bbox mask + 64 px, cạnh chia hết cho 8.
+4. **Xử lý theo đoạn ~32 khung** (RAM nhỏ kể cả 1080×1920 60fps): `VideoDecoder` → chỉ đọc ô vá của mỗi khung → reverse alpha (có thể WebGL shader) → nếu residual viền cao: LaMa theo lô các ô vá (WebGPU) → dán ô vá lên khung gốc → `VideoEncoder` H.264 chất lượng cao (bitrate ≥ bản gốc, tương đương `crf 16`, `yuv420p`).
+5. **Chống nhấp nháy**: tinh chỉnh α từng khung (α×{0.9…1.1}), giới hạn thay đổi ±0.05 giữa 2 khung liên tiếp.
+6. **Âm thanh**: copy nguyên gói audio (AAC) không mã hoá lại; giữ track phụ đề nếu có.
+7. Giữ đúng số khung, FPS, thời lượng, độ phân giải.
+8. Hỏng thì render lại từ file gốc, **không** xử lý chồng lên bản `-clean`.
 
 ### Giao diện
-Thanh tiến độ (khung x/y, thời gian còn lại), nút Huỷ, xem trước khung đầu trước/sau, tải `.mp4`.
-Trình duyệt không có WebCodecs (Safari cũ) → báo "Cần Chrome/Edge/Safari 17+".
+- Thanh tiến độ (khung x/y, thời gian còn lại) + nút **Huỷ**.
+- **Contact sheet**: 8–12 khung rải đều cả clip, mỗi khung zoom vào góc logo, trước/sau cạnh nhau – để QA cả clip.
+- Xem trước khung bất kỳ trước/sau (thanh trượt), tải `name-clean.mp4`.
+- Áp cùng mask cho mọi video cùng độ phân giải (batch).
+- Trình duyệt không có WebCodecs (Safari cũ) → báo "Cần Chrome/Edge/Safari 17+".
+- Ghi chú: *không đụng SynthID (watermark ẩn)*.
 
 ### Tiêu chí xong
-- [ ] 5 video mẫu trong `GargantuaX/.../src/assets/video-samples/` xoá sạch logo, không nhấp nháy, âm thanh giữ nguyên, thời lượng bằng gốc.
-- [ ] Video 8 s 1080p xử lý < 30 s trên M1.
+- [ ] 5 video mẫu trong `GargantuaX/.../src/assets/video-samples/` xoá sạch logo, contact sheet không thấy nhấp nháy/vệt mờ ở góc.
+- [ ] Đầu ra cùng thời lượng, FPS, độ phân giải, âm thanh (byte audio giống gốc).
+- [ ] Video 8 s 1080p xử lý < 30 s trên M1 (chỉ reverse alpha); có LaMa thì báo thời gian ước tính trước khi chạy.
+- [ ] Huỷ giữa chừng không treo tab, giải phóng VideoFrame/decoder/encoder.
 
 ---
 
@@ -153,5 +211,8 @@ Trình duyệt không có WebCodecs (Safari cũ) → báo "Cần Chrome/Edge/Saf
 1. `Xoá logo: khung tab + nhận file`
 2. `Xoá logo: reverse alpha Gemini (V1/V2) + nhận diện NCC`
 3. `Xoá logo: so sánh, ZIP, README`
-4. `Xoá logo: tô mask + LaMa/MI-GAN WebGPU`
-5. `Xoá logo: video Veo/Flow (WebCodecs + mediabunny)`
+4. `Xoá logo: tô mask + LaMa/MI-GAN WebGPU` ✅
+5. `Xoá logo: sửa undo vùng chồng, bộ nhớ mask, thang output LaMa`
+6. `Xoá logo: khớp size/sub-pixel + vá viền bằng LaMa` (Bước 1b)
+7. `Xoá logo: video Veo/Flow (WebCodecs + mediabunny)`
+8. `Xoá logo: contact sheet + batch video`
