@@ -1,6 +1,6 @@
 // Tab Xoá logo: danh sách ảnh, hàng đợi Worker xoá logo Gemini, ép xoá từng ảnh, tải về.
 import { decode, encode, needsDecoder, createPool } from '../pipeline.js';
-import { EXT, ACCEPT, updateStats, filesFromDrop } from '../workspace.js';
+import { EXT, ACCEPT, updateStats, filesFromDrop, isAutoRun, queueThumb } from '../workspace.js';
 import { baseName, uniquePath } from '../rename.js';
 import { openCompare } from '../compare.js';
 import { exportZip } from '../export.js';
@@ -22,8 +22,11 @@ const unmarkOptions = () => ({
 class UnmarkWorkspace {
   constructor(root) {
     this.root = root; this.items = []; this.nextId = 0; this.busy = false; this.aiBroken = false;
+    this.dirty = false; this.batchTotal = 0; this.batchDone = 0; this.pendingAutoRun = false;
     root.appendChild($('#workspace-tpl').content.cloneNode(true));
     this.list = $('.file-list', root); this.toolbar = $('.toolbar', root);
+    this.dropzone = $('.dropzone', root);
+    this.progBar = $('.batch-progress', root); this.progFill = $('.batch-progress-fill', root);
     $('.pdf', root).classList.add('hidden'); $('.zip', root).textContent = 'Tải tất cả (ZIP)';
     $('.dz-accept', root).textContent = 'Hỗ trợ PNG, JPG, WEBP, HEIC, HEIF, DNG – tự xoá logo Gemini ✦ hoặc tô tay bằng AI';
     this.manual = bindManualUnmark(this, unmarkOptions);
@@ -32,27 +35,38 @@ class UnmarkWorkspace {
 
   doneItems() { return this.items.filter((i) => i.out); }
 
+  markDirty() {
+    if (this.items.some((i) => i.status === 'done' || i.status === 'skipped') && !this.dirty) {
+      this.dirty = true;
+      this.render();
+    }
+  }
+
   bind() {
-    const r = this.root, dz = $('.dropzone', r), fi = $('.file-input', r), di = $('.dir-input', r);
+    const r = this.root, dz = this.dropzone, fi = $('.file-input', r), di = $('.dir-input', r);
     $('.pick-files', r).onclick = (e) => { e.stopPropagation(); fi.click(); };
     $('.pick-dir', r).onclick = (e) => { e.stopPropagation(); di.click(); };
-    dz.onclick = () => fi.click();
+    dz.onclick = (e) => { if (!e.target.closest('button, label, input')) fi.click(); };
     dz.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fi.click(); } };
     fi.onchange = () => { this.add([...fi.files].map((file) => ({ file, dir: '' }))); fi.value = ''; };
     di.onchange = () => { this.add([...di.files].map((file) => ({ file, dir: file.webkitRelativePath.split('/').slice(0, -1).join('/') }))); di.value = ''; };
     ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
-    dz.addEventListener('drop', async (e) => this.add(await filesFromDrop(e.dataTransfer)));
+    dz.addEventListener('drop', async (e) => {
+      e.stopPropagation();
+      window.dispatchEvent(new CustomEvent('dropoverlay:hide'));
+      this.add(await filesFromDrop(e.dataTransfer));
+    });
     $('.start', r).onclick = () => this.run(); $('.clear', r).onclick = () => this.clear();
     $('.zip', r).onclick = () => { this.assignNames(); exportZip(this.doneItems(), 'anh-xoa-logo'); };
     this.list.addEventListener('click', async (e) => {
-      const btn = e.target.closest('button[data-act]'), it = btn && this.items.find((i) => i.id === +btn.closest('.file-row').dataset.id);
+      const actEl = e.target.closest('[data-act]'), it = actEl && this.items.find((i) => i.id === +actEl.closest('.file-row').dataset.id);
       if (!it) return;
-      if (btn.dataset.act === 'remove') this.remove(it);
-      else if (btn.dataset.act === 'force') this.forceOne(it);
-      else if (btn.dataset.act === 'manual') this.manual.open(it);
-      else if (btn.dataset.act === 'fix-halo' && it.logo) this.manual.open(it, { starPatch: await buildEdgeMaskBox(it.logo, ASSETS, resizeAlpha) });
-      else if (btn.dataset.act === 'compare') openCompare(it, { logo: it.logo }, 'Đã xoá logo');
+      if (actEl.dataset.act === 'remove') this.remove(it);
+      else if (actEl.dataset.act === 'force') this.forceOne(it);
+      else if (actEl.dataset.act === 'manual') this.manual.open(it);
+      else if (actEl.dataset.act === 'fix-halo' && it.logo) this.manual.open(it, { starPatch: await buildEdgeMaskBox(it.logo, ASSETS, resizeAlpha) });
+      else if (actEl.dataset.act === 'compare' && it.out) openCompare(it, { logo: it.logo }, 'Đã xoá logo');
     });
   }
 
@@ -60,13 +74,18 @@ class UnmarkWorkspace {
     const ok = entries.filter(({ file }) => ACCEPT.test(file.name) && !file.name.startsWith('.'));
     if (!ok.length) return toast('Không có ảnh hợp lệ (PNG, JPG, WEBP, HEIC, DNG)');
     if (ok.length < entries.length) toast(`Bỏ qua ${entries.length - ok.length} file không phải ảnh`);
-    for (const { file, dir } of ok) this.items.push({ id: this.nextId++, file, dir, status: 'pending' });
+    for (const { file, dir } of ok) {
+      const it = { id: this.nextId++, file, dir, status: 'pending', thumbUrl: null };
+      this.items.push(it);
+      queueThumb(it, () => this.items.includes(it), () => this.render());
+    }
     this.render();
+    if (isAutoRun()) this.run({ onlyPending: true });
   }
 
   revoke(it) { if (it.url) { URL.revokeObjectURL(it.url); it.url = null; } if (it.thumbUrl) { URL.revokeObjectURL(it.thumbUrl); it.thumbUrl = null; } }
-  remove(it) { if (it.status === 'working') return; this.revoke(it); this.items = this.items.filter((i) => i !== it); this.render(); }
-  clear() { if (this.busy) return toast('Đang xử lý, vui lòng đợi'); this.items.forEach((i) => this.revoke(i)); this.items = []; this.render(); }
+  remove(it) { if (it.status === 'working') return; this.revoke(it); this.items = this.items.filter((i) => i !== it); if (!this.items.length) this.dirty = false; this.render(); }
+  clear() { if (this.busy) return toast('Đang xử lý, vui lòng đợi'); this.items.forEach((i) => this.revoke(i)); this.items = []; this.dirty = false; this.render(); }
 
   assignNames() {
     const defType = unmarkOptions().type, used = new Set();
@@ -79,13 +98,30 @@ class UnmarkWorkspace {
   render() {
     this.assignNames();
     const done = this.doneItems(), skipped = this.items.filter((i) => i.status === 'skipped').length;
+    const pending = this.items.filter((i) => i.status === 'pending').length;
+    const allFinished = this.items.length > 0 && pending === 0 && done.length > 0 && !this.dirty;
+    this.dropzone.classList.toggle('compact', this.items.length > 0);
     this.toolbar.classList.toggle('hidden', !this.items.length);
-    $('.zip', this.root).disabled = !done.length || this.busy;
-    $('.start', this.root).disabled = this.busy;
-    $('.start', this.root).textContent = this.busy ? 'Đang xử lý…' : 'Bắt đầu';
-    $('.summary', this.root).innerHTML = `<b>${this.items.length}</b> ảnh${done.length ? ` · đã xoá <b class="good">${done.length}</b>` : ''}${skipped ? ` · bỏ qua ${skipped}` : ''}`;
+    const zipBtn = $('.zip', this.root);
+    zipBtn.disabled = !done.length || this.busy;
+    zipBtn.classList.toggle('ready', !this.busy && allFinished);
+    const startBtn = $('.start', this.root);
+    startBtn.disabled = this.busy;
+    if (this.busy) startBtn.textContent = `Đang xử lý (${this.batchDone}/${this.batchTotal})…`;
+    else if (pending > 0 && (done.length > 0 || skipped > 0) && !this.dirty) startBtn.textContent = `Xử lý tiếp (${pending})`;
+    else if ((done.length > 0 || skipped > 0) && this.dirty) startBtn.textContent = `Áp dụng lại (${this.items.length})`;
+    else if (pending === 0 && this.items.length > 0) startBtn.textContent = 'Chạy lại';
+    else startBtn.textContent = `Bắt đầu (${this.items.length})`;
+
+    this.progBar.classList.toggle('hidden', !this.busy);
+    this.progFill.style.width = `${this.batchTotal ? Math.round((this.batchDone / this.batchTotal) * 100) : 0}%`;
+
+    $('.summary', this.root).innerHTML = this.busy
+      ? `Đang xử lý <b>${this.batchDone}/${this.batchTotal}</b> ảnh (tổng ${this.items.length})`
+      : `<b>${this.items.length}</b> ảnh${done.length ? ` · đã xoá <b class="good">${done.length}</b>` : ''}${skipped ? ` · bỏ qua ${skipped}` : ''}`;
     this.list.replaceChildren(...this.items.map((it) => this.renderRow(it)));
     this.manual?.sync();
+    window.dispatchEvent(new CustomEvent('workspace:change'));
   }
 
   renderRow(it) {
@@ -93,7 +129,8 @@ class UnmarkWorkspace {
     row.dataset.id = it.id;
     const thumb = it.url || it.thumbUrl, outName = fileName(it.outPath);
     const badge = { pending: 'Chờ', working: 'Đang xử lý…', done: it.badge || 'Đã xoá', skipped: 'Không thấy logo Gemini', error: 'Lỗi' }[it.status] || '';
-    row.innerHTML = `<div class="thumb">${thumb ? `<img src="${thumb}" alt="" loading="lazy">` : `<span>${(it.file.name.split('.').pop() || '').toUpperCase()}</span>`}</div>
+    const thumbAttr = it.out ? ' data-act="compare" title="Bấm để so sánh trước / sau"' : '';
+    row.innerHTML = `<div class="thumb${it.out ? ' clickable' : ''}"${thumbAttr}>${thumb ? `<img src="${thumb}" alt="" loading="lazy">` : `<span>${(it.file.name.split('.').pop() || '').toUpperCase()}</span>`}</div>
       <div class="meta"><div class="name"></div><div class="sub-line"></div></div><div class="status"></div><div class="row-actions"></div>`;
     $('.name', row).textContent = (it.dir ? it.dir + '/' : '') + it.file.name;
     $('.status', row).textContent = badge;
@@ -169,16 +206,30 @@ class UnmarkWorkspace {
     if (!wasDone && it.status === 'done' && this.items.includes(it)) updateStats([it], performance.now() - t0);
   }
 
-  async run() {
-    if (this.busy) return;
-    const queue = this.items.filter((i) => i.status !== 'working');
-    if (!queue.length) return toast('Chưa có ảnh nào');
+  async run({ onlyPending = false } = {}) {
+    if (this.busy) {
+      if (onlyPending) this.pendingAutoRun = true;
+      return;
+    }
+    const pendingItems = this.items.filter((i) => i.status === 'pending');
+    const queue = (onlyPending || (pendingItems.length > 0 && !this.dirty))
+      ? pendingItems
+      : this.items.filter((i) => i.status !== 'working');
+    if (!queue.length) return onlyPending ? undefined : toast('Chưa có ảnh nào');
     const prevDone = new Set(queue.filter((i) => i.status === 'done')), ran = [], o = unmarkOptions();
-    this.busy = true; this.aiBroken = false; this.render();
+    this.dirty = false; this.busy = true; this.aiBroken = false;
+    this.batchTotal = queue.length; this.batchDone = 0; this.render();
     const t0 = performance.now(); let next = 0;
     try {
       await Promise.all(Array.from({ length: CONCURRENCY }, async () => {
-        while (next < queue.length) { const it = queue[next++]; if (!this.items.includes(it)) continue; ran.push(it); await this.process(it, o); }
+        while (next < queue.length) {
+          const it = queue[next++];
+          if (!this.items.includes(it)) { this.batchDone++; continue; }
+          ran.push(it);
+          await this.process(it, o);
+          this.batchDone++;
+          this.render();
+        }
       }));
     } finally { this.busy = false; this.render(); }
     const ms = performance.now() - t0, active = ran.filter((i) => this.items.includes(i));
@@ -186,6 +237,10 @@ class UnmarkWorkspace {
     const skipped = active.filter((i) => i.status === 'skipped').length, errors = active.filter((i) => i.status === 'error').length;
     if (newDone.length) updateStats(newDone, ms);
     toast(`Đã xoá ${cleaned.length}/${active.length} ảnh trong ${(ms / 1000).toFixed(1)}s${skipped ? ` · bỏ qua ${skipped}` : ''}${errors ? ` · ${errors} lỗi` : ''}`);
+    if (this.pendingAutoRun && this.items.some((i) => i.status === 'pending')) {
+      this.pendingAutoRun = false;
+      this.run({ onlyPending: true });
+    }
   }
 }
 

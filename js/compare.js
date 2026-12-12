@@ -31,10 +31,11 @@ export async function openCompare(it, o = {}, afterLabel = 'Đã nén') {
   activeLogo = o.logo || null; zoomed = false;
   btn.classList.toggle('hidden', !activeLogo);
   let beforeUrl;
-  if (needsDecoder(it.file)) {
-    // Trình duyệt không hiển thị HEIC/DNG trực tiếp → giải mã lại ra PNG
+  const rot = ((o.rotate || 0) % 360 + 360) % 360;
+  if (needsDecoder(it.file) || rot !== 0) {
+    // Trình duyệt không hiển thị HEIC/DNG trực tiếp, hoặc ảnh có xoay → giải mã & xoay khớp tỷ lệ trước/sau
     const bmp = await decode(it.file);
-    const canvas = render(bmp, { resize: o.resize });
+    const canvas = render(bmp, { rotate: rot, resize: o.resize });
     bmp.close?.();
     beforeUrl = URL.createObjectURL(await canvasToBlob(canvas, 'image/png'));
   } else {

@@ -10,10 +10,18 @@
   <meta name="description" content="Chuyển HEIC, DNG sang JPG/PNG/WEBP/PDF và nén ảnh giữ độ nét – chạy 100% trên máy.">
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
-  <meta name="theme-color" content="#4f46e5">
+  <meta name="theme-color" content="#14532d" id="meta-theme-color">
   <script>
-    // Áp giao diện sáng/tối đã chọn trước khi vẽ trang (tránh nháy màu)
-    try { const t = localStorage.getItem('heictool:theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
+    // Áp giao diện sáng/tối & chủ đề Giáng sinh trước khi vẽ trang (tránh nháy màu)
+    try {
+      const r = document.documentElement;
+      const t = localStorage.getItem('heictool:theme');
+      if (t) r.dataset.theme = t;
+      const x = localStorage.getItem('heictool:xmas');
+      r.dataset.xmas = x === '0' ? '0' : '1';
+    } catch {
+      document.documentElement.dataset.xmas = '1';
+    }
   </script>
   <link rel="stylesheet" href="vendor/fonts/fonts.css">
   <link rel="stylesheet" href="styles.css">
@@ -22,15 +30,48 @@
   <script>
     if (location.protocol === 'file:') document.write('<div class="file-warning">⚠ Đang mở trực tiếp từ file – trình duyệt sẽ chặn WASM. Hãy dùng link web <a href="https://app.noithatminhduc.com">app.noithatminhduc.com</a> hoặc chạy <b>start.command</b> (xem README).</div>');
   </script>
+  <canvas id="snow-canvas" class="snow-canvas" aria-hidden="true"></canvas>
+  <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
+    <div class="drop-overlay-box">
+      <div class="drop-overlay-icon">📥</div>
+      <b id="drop-overlay-title">Thả ảnh vào đây</b>
+      <span>Hỗ trợ thả nhiều ảnh hoặc cả thư mục</span>
+    </div>
+  </div>
   <header class="hero">
+    <div class="xmas-garland" aria-hidden="true"></div>
     <div class="topbar">
-      <div class="logo"><img src="assets/logo.png" alt="" width="36" height="36">MD<span>Studio</span></div>
+      <div class="logo">
+        <span class="logo-mark">
+          <img src="assets/logo.png" alt="MD Studio" width="36" height="36">
+          <svg class="santa-hat" viewBox="0 0 75 60" aria-hidden="true">
+            <defs>
+              <linearGradient id="hat-red" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#f87171"/>
+                <stop offset="45%" stop-color="#dc2626"/>
+                <stop offset="100%" stop-color="#991b1b"/>
+              </linearGradient>
+            </defs>
+            <path d="M12 37 C13 14, 28 4, 44 7 C57 10, 64 20, 66 33 C60 29, 55 25, 49 26 L53 40 Z" fill="url(#hat-red)"/>
+            <path d="M49 26 C45 26, 42 29, 44 35 C47 32, 50 34, 53 40 Z" fill="rgba(127, 29, 29, .32)"/>
+            <path d="M21 18 C27 10, 39 9, 50 15" fill="none" stroke="rgba(255,255,255,.30)" stroke-width="2.6" stroke-linecap="round"/>
+            <circle cx="66.5" cy="34.5" r="6.8" fill="#ffffff"/>
+            <circle cx="64.5" cy="32.5" r="2.3" fill="#ffe4e6"/>
+            <path d="M9 36 C22 25, 43 26, 56 38 C59.5 41, 57.5 47, 53 45 C41 36, 23 35, 12 43 C7.5 45, 6 39, 9 36 Z" fill="#ffffff"/>
+          </svg>
+        </span>
+        MD<span>Studio</span>
+        <em class="xmas-badge" aria-hidden="true">Noel</em>
+      </div>
       <nav class="tabs" role="tablist">
-        <button class="tab active" data-tab="convert" role="tab">Chuyển đổi</button>
-        <button class="tab" data-tab="compress" role="tab">Nén ảnh</button>
-        <button class="tab" data-tab="unmark" role="tab">Xoá logo</button>
+        <button class="tab active" data-tab="convert" role="tab" aria-selected="true">Chuyển đổi <span class="tab-count hidden" data-count="convert">0</span></button>
+        <button class="tab" data-tab="compress" role="tab" aria-selected="false">Nén ảnh <span class="tab-count hidden" data-count="compress">0</span></button>
+        <button class="tab" data-tab="unmark" role="tab" aria-selected="false">Xoá logo <span class="tab-count hidden" data-count="unmark">0</span></button>
       </nav>
       <div class="privacy">🔒 Xử lý 100% trên máy</div>
+      <button type="button" class="icon-toggle xmas-toggle" id="xmas-toggle" title="Bật / tắt không khí Giáng sinh" aria-label="Bật hoặc tắt hiệu ứng Giáng sinh" aria-pressed="true">
+        <span aria-hidden="true">🎄</span>
+      </button>
       <button type="button" class="theme-toggle" id="theme-toggle" title="Chuyển sáng / tối" aria-label="Chuyển giao diện sáng / tối">
         <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
         <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
@@ -74,32 +115,7 @@
           <p class="hint" id="c-compress-hint">“Thông minh” tự chọn chất lượng thấp nhất mà mắt thường không thấy khác (bỏ qua thanh Chất lượng).</p>
         </fieldset>
 
-        <fieldset>
-          <legend>Kích thước &amp; xoay</legend>
-          <label class="row">Kích thước
-            <select id="c-resize" data-persist>
-              <option value="none">Giữ nguyên</option>
-              <option value="2048">Cạnh dài 2048 px</option>
-              <option value="1600">Cạnh dài 1600 px</option>
-              <option value="1080">Cạnh dài 1080 px (Facebook/Instagram)</option>
-              <option value="custom">Tuỳ chỉnh cạnh dài (px)</option>
-              <option value="percent">Theo %</option>
-            </select>
-          </label>
-          <label class="row hidden" id="c-resize-custom">Giá trị
-            <input type="number" id="c-resize-value" min="1" value="1920" data-persist>
-          </label>
-          <label class="row">Xoay
-            <select id="c-rotate">
-              <option value="0">Không xoay</option>
-              <option value="90">90° phải</option>
-              <option value="180">180°</option>
-              <option value="270">90° trái</option>
-            </select>
-          </label>
-        </fieldset>
-
-        <fieldset>
+        <fieldset class="toggle-card">
           <legend><label><input type="checkbox" id="c-wm-on" data-persist> Watermark</label></legend>
           <div id="c-wm" class="sub disabled">
             <label class="row">Kiểu
@@ -146,15 +162,15 @@
           </div>
         </fieldset>
 
-        <fieldset>
+        <fieldset class="toggle-card">
           <legend><label><input type="checkbox" id="c-rn-on" data-persist> Đổi tên hàng loạt</label></legend>
-          <span class="row">Mẫu có sẵn (SEO)</span>
-          <div class="chips presets" id="c-rn-presets">
-            <button type="button" data-preset="Khảo sát thi công nội thất {duan} Minh Đức {stt}">Khảo sát thi công nội thất</button>
-            <button type="button" data-preset="Thi công nội thất {duan} Minh Đức {stt}">Thi công nội thất</button>
-            <button type="button" data-preset="Thiết kế nội thất {duan} Minh Đức {stt}">Thiết kế nội thất</button>
-          </div>
           <div id="c-rn" class="sub disabled">
+            <span class="row">Mẫu có sẵn (SEO)</span>
+            <div class="chips presets" id="c-rn-presets">
+              <button type="button" data-preset="Khảo sát thi công nội thất {duan} Minh Đức {stt}">Khảo sát thi công nội thất</button>
+              <button type="button" data-preset="Thi công nội thất {duan} Minh Đức {stt}">Thi công nội thất</button>
+              <button type="button" data-preset="Thiết kế nội thất {duan} Minh Đức {stt}">Thiết kế nội thất</button>
+            </div>
             <label class="row">Tên dự án / địa điểm <input type="text" id="c-rn-project" placeholder="VD: căn hộ Vinhomes Ocean Park" data-persist></label>
             <label class="row">Mẫu tên <input type="text" id="c-rn-pattern" value="{ngaychup}_{stt}" data-persist></label>
             <div class="chips" id="c-rn-chips">
@@ -175,15 +191,44 @@
           </div>
         </fieldset>
 
-        <fieldset>
-          <legend>Xuất PDF</legend>
-          <label class="row">Khổ trang
-            <select id="c-pdf-page" data-persist>
-              <option value="fit">Vừa khít ảnh</option>
-              <option value="a4">A4 (có lề)</option>
-            </select>
-          </label>
-        </fieldset>
+        <details class="opt-details" id="c-size-details">
+          <summary><span>Kích thước &amp; xoay</span><small id="c-size-summary">Giữ nguyên</small></summary>
+          <div class="details-body">
+            <label class="row">Kích thước
+              <select id="c-resize" data-persist>
+                <option value="none">Giữ nguyên</option>
+                <option value="2048">Cạnh dài 2048 px</option>
+                <option value="1600">Cạnh dài 1600 px</option>
+                <option value="1080">Cạnh dài 1080 px (Facebook/Instagram)</option>
+                <option value="custom">Tuỳ chỉnh cạnh dài (px)</option>
+                <option value="percent">Theo %</option>
+              </select>
+            </label>
+            <label class="row hidden" id="c-resize-custom">Giá trị
+              <input type="number" id="c-resize-value" min="1" value="1920" data-persist>
+            </label>
+            <label class="row">Xoay
+              <select id="c-rotate">
+                <option value="0">Không xoay</option>
+                <option value="90">90° phải</option>
+                <option value="180">180°</option>
+                <option value="270">90° trái</option>
+              </select>
+            </label>
+          </div>
+        </details>
+
+        <details class="opt-details" id="c-pdf-details">
+          <summary><span>Xuất PDF</span><small id="c-pdf-summary">Vừa khít ảnh</small></summary>
+          <div class="details-body">
+            <label class="row">Khổ trang
+              <select id="c-pdf-page" data-persist>
+                <option value="fit">Vừa khít ảnh</option>
+                <option value="a4">A4 (có lề)</option>
+              </select>
+            </label>
+          </div>
+        </details>
         <p class="hint">EXIF &amp; vị trí GPS luôn được xoá khỏi ảnh xuất ra.</p>
       </aside>
 
@@ -273,22 +318,40 @@
     <div class="dropzone" tabindex="0">
       <input type="file" class="file-input" multiple hidden>
       <input type="file" class="dir-input" webkitdirectory hidden>
-      <div class="dz-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg></div>
+      <div class="dz-main">
+        <div class="dz-icon"><svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4"/><path d="m6 10 6-6 6 6"/><path d="M4 20h16"/></svg></div>
+        <div class="dz-copy">
+          <p class="dz-title">Kéo thả ảnh hoặc thư mục vào đây</p>
+          <p class="hint dz-accept"></p>
+          <p class="dz-sub">Kéo thả bất kỳ đâu trên trang · Dán nhanh <kbd>Ctrl</kbd>+<kbd>V</kbd> / <kbd>⌘V</kbd></p>
+        </div>
+      </div>
       <div class="dz-buttons">
         <button type="button" class="btn primary big pick-files">Chọn ảnh</button>
         <button type="button" class="btn big pick-dir">Chọn thư mục</button>
       </div>
-      <p class="dz-title">Kéo thả ảnh hoặc thư mục vào đây</p>
-      <p class="hint dz-accept"></p>
+      <div class="dz-foot">
+        <label class="autorun-pill" title="Tự động xử lý ngay khi thả hoặc dán ảnh mới">
+          <input type="checkbox" class="autorun-chk">
+          <span>⚡ Tự động chạy ngay khi thả ảnh</span>
+        </label>
+      </div>
     </div>
     <div class="toolbar hidden">
-      <div class="summary"></div>
-      <div class="actions">
-        <button type="button" class="btn primary start">Bắt đầu</button>
-        <button type="button" class="btn zip" disabled>Tải ZIP</button>
-        <button type="button" class="btn pdf" disabled>Tải PDF</button>
-        <button type="button" class="btn ghost clear">Xoá hết</button>
+      <div class="toolbar-main">
+        <div class="summary"></div>
+        <div class="actions">
+          <label class="autorun-inline" title="Tự động xử lý ngay khi thêm ảnh mới">
+            <input type="checkbox" class="autorun-chk">
+            <span>⚡ Tự chạy</span>
+          </label>
+          <button type="button" class="btn primary start">Bắt đầu</button>
+          <button type="button" class="btn zip" disabled>Tải ZIP</button>
+          <button type="button" class="btn pdf" disabled>Tải PDF</button>
+          <button type="button" class="btn ghost clear">Xoá hết</button>
+        </div>
       </div>
+      <div class="batch-progress hidden" aria-hidden="true"><div class="batch-progress-fill"></div></div>
     </div>
     <div class="file-list"></div>
   </template>

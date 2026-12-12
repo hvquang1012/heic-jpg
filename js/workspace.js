@@ -5,11 +5,40 @@ import { convertOptions, compressOptions, compressType } from './options.js';
 import { hasCustomLogo, watermarkReady, schedulePreview } from './watermark.js';
 import { openCompare } from './compare.js';
 import { exportZip, exportPdf } from './export.js';
-import { $, fmtSize, fmtDelta, fmtDuration, fileName, toast } from './util.js';
+import { $, fmtSize, fmtDelta, fmtDuration, fileName, toast, store } from './util.js';
 
 export const EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp' };
 export const ACCEPT = /\.(heic|heif|dng|jpe?g|png|webp)$/i;
 const CONCURRENCY = 3;
+
+export const isAutoRun = () => store.get('heictool:autorun') === '1';
+
+// Tạo ảnh thumbnail nền nhẹ tuần tự cho HEIC/DNG (ảnh JPG/PNG/WEBP dùng ObjectURL tức thì)
+let thumbChain = Promise.resolve();
+export function queueThumb(it, isStillAlive, onReady) {
+  if (!needsDecoder(it.file)) {
+    it.thumbUrl = URL.createObjectURL(it.file);
+    return;
+  }
+  thumbChain = thumbChain.then(async () => {
+    if (!isStillAlive() || it.url || it.thumbUrl) return;
+    try {
+      const bmp = await decode(it.file, { thumb: true });
+      const scale = Math.min(1, 160 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(bmp.width * scale));
+      c.height = Math.max(1, Math.round(bmp.height * scale));
+      c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+      bmp.close?.();
+      const blob = await new Promise((res) => c.toBlob(res, 'image/jpeg', 0.8));
+      c.width = c.height = 0;
+      if (blob && isStillAlive() && !it.url && !it.thumbUrl) {
+        it.thumbUrl = URL.createObjectURL(blob);
+        onReady();
+      }
+    } catch { /* bỏ qua nếu không tạo được ảnh thu nhỏ */ }
+  });
+}
 
 // ---------- Thống kê phiên làm việc (hiển thị ở đầu trang) ----------
 const stats = { count: 0, saved: 0, ms: 0 };
@@ -51,9 +80,16 @@ export class Workspace {
     this.items = [];
     this.nextId = 0;
     this.busy = false;
+    this.dirty = false;
+    this.batchTotal = 0;
+    this.batchDone = 0;
+    this.pendingAutoRun = false;
     root.appendChild($('#workspace-tpl').content.cloneNode(true));
     this.list = $('.file-list', root);
     this.toolbar = $('.toolbar', root);
+    this.dropzone = $('.dropzone', root);
+    this.progBar = $('.batch-progress', root);
+    this.progFill = $('.batch-progress-fill', root);
     $('.dz-accept', root).textContent =
       mode === 'convert' ? 'Hỗ trợ HEIC, HEIF, DNG, JPG, PNG, WEBP' : 'Hỗ trợ JPG, PNG, WEBP (HEIC, DNG sẽ nén thành JPG)';
     if (mode !== 'convert') $('.pdf', root).classList.add('hidden');
@@ -68,14 +104,21 @@ export class Workspace {
     return this.items.filter((i) => i.out);
   }
 
+  markDirty() {
+    if (this.doneItems().length > 0 && !this.dirty) {
+      this.dirty = true;
+      this.render();
+    }
+  }
+
   bind() {
     const r = this.root;
-    const dz = $('.dropzone', r);
+    const dz = this.dropzone;
     const fileInput = $('.file-input', r);
     const dirInput = $('.dir-input', r);
     $('.pick-files', r).onclick = (e) => { e.stopPropagation(); fileInput.click(); };
     $('.pick-dir', r).onclick = (e) => { e.stopPropagation(); dirInput.click(); };
-    dz.onclick = () => fileInput.click();
+    dz.onclick = (e) => { if (!e.target.closest('button, label, input')) fileInput.click(); };
     dz.onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); fileInput.click(); } };
     fileInput.onchange = () => { this.add([...fileInput.files].map((file) => ({ file, dir: '' }))); fileInput.value = ''; };
     dirInput.onchange = () => {
@@ -84,18 +127,25 @@ export class Workspace {
     };
     ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
-    dz.addEventListener('drop', async (e) => this.add(await filesFromDrop(e.dataTransfer)));
+    dz.addEventListener('drop', async (e) => {
+      e.stopPropagation();
+      window.dispatchEvent(new CustomEvent('dropoverlay:hide'));
+      this.add(await filesFromDrop(e.dataTransfer));
+    });
 
     $('.start', r).onclick = () => this.run();
     $('.zip', r).onclick = () => this.downloadZip();
     $('.pdf', r).onclick = () => exportPdf(this.doneItems(), convertOptions().pdfPage);
     $('.clear', r).onclick = () => this.clear();
     this.list.addEventListener('click', (e) => {
-      const btn = e.target.closest('button[data-act]');
-      if (!btn) return;
-      const it = this.items.find((i) => i.id === +btn.closest('.file-row').dataset.id);
-      if (btn.dataset.act === 'remove') this.remove(it);
-      if (btn.dataset.act === 'compare') openCompare(it, this.options());
+      const actEl = e.target.closest('[data-act]');
+      if (!actEl) return;
+      const it = this.items.find((i) => i.id === +actEl.closest('.file-row').dataset.id);
+      if (!it) return;
+      if (actEl.dataset.act === 'remove') this.remove(it);
+      if (actEl.dataset.act === 'compare' && it.out) {
+        openCompare(it, this.options(), this.mode === 'convert' ? 'Đã chuyển' : 'Đã nén');
+      }
     });
   }
 
@@ -105,27 +155,36 @@ export class Workspace {
     if (!ok.length) return toast('Không có ảnh hợp lệ (HEIC, DNG, JPG, PNG, WEBP)');
     if (skipped) toast(`Bỏ qua ${skipped} file không phải ảnh`);
     for (const { file, dir } of ok) {
-      const it = { id: this.nextId++, file, dir, status: 'pending', taken: null };
+      const it = { id: this.nextId++, file, dir, status: 'pending', taken: null, thumbUrl: null };
       this.items.push(it);
+      queueThumb(it, () => this.items.includes(it), () => this.render());
       // Đọc ngày chụp từ EXIF cho {ngaychup}
       exifr.parse(file, ['DateTimeOriginal', 'CreateDate'])
         .then((d) => { it.taken = d?.DateTimeOriginal || d?.CreateDate || null; this.render(); })
         .catch(() => {});
     }
     this.render();
+    if (isAutoRun()) this.run({ onlyPending: true });
+  }
+
+  revoke(it) {
+    if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
+    if (it.thumbUrl) { URL.revokeObjectURL(it.thumbUrl); it.thumbUrl = null; }
   }
 
   remove(it) {
     if (it.status === 'working') return;
-    if (it.url) URL.revokeObjectURL(it.url);
+    this.revoke(it);
     this.items = this.items.filter((i) => i !== it);
+    if (!this.items.length) this.dirty = false;
     this.render();
   }
 
   clear() {
     if (this.busy) return toast('Đang xử lý, vui lòng đợi');
-    this.items.forEach((i) => i.url && URL.revokeObjectURL(i.url));
+    this.items.forEach((i) => this.revoke(i));
     this.items = [];
+    this.dirty = false;
     this.render();
   }
 
@@ -154,16 +213,35 @@ export class Workspace {
     if (this.mode === 'convert') schedulePreview();
     this.assignNames();
     const done = this.doneItems();
+    const pending = this.items.filter((i) => i.status === 'pending').length;
+    const allDone = this.items.length > 0 && pending === 0 && done.length > 0 && !this.dirty;
+    this.dropzone.classList.toggle('compact', this.items.length > 0);
     this.toolbar.classList.toggle('hidden', !this.items.length);
-    $('.zip', this.root).disabled = !done.length || this.busy;
+    const zipBtn = $('.zip', this.root);
+    zipBtn.disabled = !done.length || this.busy;
+    zipBtn.classList.toggle('ready', !this.busy && allDone);
     $('.pdf', this.root).disabled = !done.length || this.busy;
-    $('.start', this.root).disabled = this.busy;
-    $('.start', this.root).textContent = this.busy ? 'Đang xử lý…' : 'Bắt đầu';
+    const startBtn = $('.start', this.root);
+    startBtn.disabled = this.busy;
+    if (this.busy) startBtn.textContent = `Đang xử lý (${this.batchDone}/${this.batchTotal})…`;
+    else if (pending > 0 && done.length > 0 && !this.dirty) startBtn.textContent = `Xử lý tiếp (${pending})`;
+    else if (done.length > 0 && this.dirty) startBtn.textContent = `Áp dụng lại (${this.items.length})`;
+    else if (done.length === this.items.length && done.length > 0) startBtn.textContent = 'Chạy lại';
+    else startBtn.textContent = `Bắt đầu (${this.items.length})`;
+
+    this.progBar.classList.toggle('hidden', !this.busy);
+    this.progFill.style.width = `${this.batchTotal ? Math.round((this.batchDone / this.batchTotal) * 100) : 0}%`;
+
     this.renderSummary(done);
     this.list.replaceChildren(...this.items.map((it) => this.renderRow(it)));
+    window.dispatchEvent(new CustomEvent('workspace:change'));
   }
 
   renderSummary(done) {
+    if (this.busy) {
+      $('.summary', this.root).innerHTML = `Đang xử lý <b>${this.batchDone}/${this.batchTotal}</b> ảnh (tổng ${this.items.length})`;
+      return;
+    }
     const before = done.reduce((s, i) => s + i.file.size, 0);
     const after = done.reduce((s, i) => s + i.out.size, 0);
     $('.summary', this.root).innerHTML =
@@ -181,8 +259,10 @@ export class Workspace {
       done: it.out ? `<span class="${it.out.size < it.file.size ? 'good' : ''}">${fmtDelta(it.file.size, it.out.size)}</span>` : '',
       error: 'Lỗi',
     }[it.status];
+    const thumbSrc = it.url || it.thumbUrl;
+    const thumbAttr = it.out ? ' data-act="compare" title="Bấm để so sánh trước / sau"' : '';
     row.innerHTML = `
-      <div class="thumb">${it.url ? `<img src="${it.url}" alt="" loading="lazy">` : `<span>${(it.file.name.split('.').pop() || '').toUpperCase()}</span>`}</div>
+      <div class="thumb${it.out ? ' clickable' : ''}"${thumbAttr}>${thumbSrc ? `<img src="${thumbSrc}" alt="" loading="lazy">` : `<span>${(it.file.name.split('.').pop() || '').toUpperCase()}</span>`}</div>
       <div class="meta">
         <div class="name"></div>
         <div class="sub-line"></div>
@@ -200,7 +280,7 @@ export class Workspace {
     ].filter(Boolean).join(' · ');
     const actions = $('.row-actions', row);
     if (it.out) {
-      if (this.mode === 'compress') actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="compare">So sánh</button>');
+      actions.insertAdjacentHTML('beforeend', '<button class="btn small ghost" data-act="compare">So sánh</button>');
       const a = document.createElement('a');
       a.className = 'btn small';
       a.href = it.url;
@@ -242,29 +322,56 @@ export class Workspace {
     this.render();
   }
 
-  async run() {
-    if (this.busy) return;
-    const queue = this.items.filter((i) => i.status !== 'working');
-    if (!queue.length) return toast('Chưa có ảnh nào');
+  async run({ onlyPending = false } = {}) {
+    if (this.busy) {
+      if (onlyPending) this.pendingAutoRun = true;
+      return;
+    }
+    const pendingItems = this.items.filter((i) => i.status === 'pending');
+    const queue = (onlyPending || (pendingItems.length > 0 && !this.dirty))
+      ? pendingItems
+      : this.items.filter((i) => i.status !== 'working');
+    if (!queue.length) return onlyPending ? undefined : toast('Chưa có ảnh nào');
     await watermarkReady();
     if (this.mode === 'convert' && $('#c-wm-on').checked && $('#c-wm-kind').value === 'custom' && !hasCustomLogo()) {
       return toast('Chưa tải logo lên – bấm “Tải logo lên” trong mục Watermark');
     }
     const o = this.options();
     if (o.resize && !(o.resize.value > 0)) return toast('Giá trị kích thước không hợp lệ');
+    const prevDone = new Set(queue.filter((i) => i.status === 'done'));
+    this.dirty = false;
     this.busy = true;
+    this.batchTotal = queue.length;
+    this.batchDone = 0;
     this.render();
     const t0 = performance.now();
     let next = 0;
-    const worker = async () => { while (next < queue.length) await this.process(queue[next++], o); };
-    await Promise.all(Array.from({ length: CONCURRENCY }, worker));
-    this.busy = false;
-    this.render();
+    const worker = async () => {
+      while (next < queue.length) {
+        const it = queue[next++];
+        if (!this.items.includes(it)) { this.batchDone++; continue; }
+        await this.process(it, o);
+        this.batchDone++;
+        this.render();
+      }
+    };
+    try {
+      await Promise.all(Array.from({ length: CONCURRENCY }, worker));
+    } finally {
+      this.busy = false;
+      this.render();
+    }
     const ms = performance.now() - t0;
-    const done = queue.filter((i) => i.status === 'done');
-    updateStats(done, ms);
-    const errors = queue.length - done.length;
-    toast(`Xong ${done.length}/${queue.length} ảnh trong ${(ms / 1000).toFixed(1)}s${errors ? ` – ${errors} lỗi` : ''}`);
+    const active = queue.filter((i) => this.items.includes(i));
+    const done = active.filter((i) => i.status === 'done');
+    const newDone = done.filter((i) => !prevDone.has(i));
+    if (newDone.length) updateStats(newDone, ms);
+    const errors = active.length - done.length;
+    toast(`Xong ${done.length}/${active.length} ảnh trong ${(ms / 1000).toFixed(1)}s${errors ? ` – ${errors} lỗi` : ''}`);
+    if (this.pendingAutoRun && this.items.some((i) => i.status === 'pending')) {
+      this.pendingAutoRun = false;
+      this.run({ onlyPending: true });
+    }
   }
 
   downloadZip() {
