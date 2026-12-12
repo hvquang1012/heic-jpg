@@ -43,9 +43,11 @@ function resizeMaskToModel(src, cw, ch, S) {
 }
 
 // Inpaint trực tiếp trên canvas ảnh: pixel ngoài vùng mask giữ nguyên 100% (không sửa byte nào)
-export async function inpaintCanvas(canvas, maskAlpha, { onProgress, onStep, confirmDownload, forceWasm = false } = {}) {
+export async function inpaintCanvas(canvas, maskAlpha, { onProgress, onStep, confirmDownload, forceWasm = false, silentWarn = false } = {}) {
   const clusters = extractClusters(maskAlpha, canvas.width, canvas.height, 8, 4);
-  if (!clusters.length) return { count: 0, patches: [], provider: activeProvider };
+  if (!clusters.length) return { count: 0, patches: [], provider: activeProvider, large: false };
+  const large = clusters.some((c) => c.w > 2048 || c.h > 2048);
+  if (large && !silentWarn) toast('Vùng xoá > 2048 px: thu về 512×512 nên có thể hơi mờ, nên tô gọn từng phần');
   await ensureInpaintReady({ onProgress, confirmDownload, forceWasm });
 
   const ctx = canvas.getContext('2d', { willReadFrequently: true }), S = modelSize, patches = [];
@@ -92,7 +94,7 @@ export async function inpaintCanvas(canvas, maskAlpha, { onProgress, onStep, con
       ctx.putImageData(orig, c.x, c.y);
       patches.push({ x: c.x, y: c.y, w: c.w, h: c.h, before, after: new Uint8ClampedArray(dst) });
     }
-    return { count: clusters.length, patches, provider: activeProvider };
+    return { count: clusters.length, patches, provider: activeProvider, large };
   } finally {
     if (inCv) inCv.width = inCv.height = 0;
     if (outCv) outCv.width = outCv.height = 0;
@@ -100,9 +102,9 @@ export async function inpaintCanvas(canvas, maskAlpha, { onProgress, onStep, con
   }
 }
 
-// Áp mask theo % cho mọi ảnh cùng kích thước trong danh sách (chạy tuần tự, có tiến độ & dừng)
-export async function applyBatchMask(ws, savedMask, getOpts, { skipId = null, signal, onProgress } = {}) {
-  const queue = ws.items.filter((i) => i.status !== 'working' && !(i.id === skipId && i.badge === 'Đã xoá (tô tay)'));
+// Áp mask theo % cho mọi ảnh cùng kích thước chưa tô tay (chạy tuần tự, có tiến độ & dừng)
+export async function applyBatchMask(ws, savedMask, getOpts, { signal, onProgress } = {}) {
+  const queue = ws.items.filter((i) => i.status !== 'working' && i.badge !== 'Đã xoá (tô tay)');
   if (!queue.length) return toast('Không có ảnh nào khác để áp mask');
 
   ws.busy = true; ws.render();

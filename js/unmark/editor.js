@@ -12,8 +12,8 @@ export function bindManualUnmark(ws, getOpts) {
   const imgCv = $('#ue-img'), maskCv = $('#ue-mask'), sizeInput = $('#ue-size'), sizeVal = $('#ue-size-val');
   const statusBox = $('#ue-status'), statusText = $('#ue-status-text'), progFill = $('#ue-progress-fill');
   const batchBtn = $('#u-batch-mask'), batchBar = $('#u-batch-progress'), batchHint = $('#u-batch-hint');
-  let item = null, pad = null, busy = false, mode = 'brush', spacePan = false;
-  let zoom = 1, tx = 0, ty = 0, panStart = null, pinch = null, savedMask = null, savedFromId = null, batchCtrl = null;
+  let item = null, pad = null, busy = false, mode = 'brush', spacePan = false, warnedLarge = false;
+  let zoom = 1, tx = 0, ty = 0, panStart = null, pinch = null, savedMask = null, batchCtrl = null;
   const ptrs = new Map();
 
   const setAiText = (txt) => { $('#u-ai-status').textContent = txt; $('#ue-provider').textContent = txt; };
@@ -43,7 +43,7 @@ export function bindManualUnmark(ws, getOpts) {
   };
   const syncBatch = () => {
     if (batchCtrl) { batchBtn.disabled = false; batchBtn.textContent = 'Dừng áp loạt'; return; }
-    const targets = savedMask ? ws.items.filter((i) => !(i.id === savedFromId && i.badge === 'Đã xoá (tô tay)') && (!i.width || (i.width === savedMask.refW && i.height === savedMask.refH))) : [];
+    const targets = savedMask ? ws.items.filter((i) => i.badge !== 'Đã xoá (tô tay)' && (!i.width || (i.width === savedMask.refW && i.height === savedMask.refH))) : [];
     batchBtn.disabled = !savedMask || ws.busy || !targets.length;
     batchBtn.textContent = targets.length ? `Áp mask cho cả loạt (${targets.length} ảnh)` : 'Áp mask cho cả loạt';
     batchHint.textContent = savedMask
@@ -67,6 +67,7 @@ export function bindManualUnmark(ws, getOpts) {
         onProgress: ({ pct, loaded, total }) => setProgress(`Đang tải model AI… ${pct}% (${(loaded / 1048576).toFixed(1)}/${(total / 1048576).toFixed(1)} MB)`, pct),
         onStep: (i, n) => setProgress(`Đang xoá vùng tô bằng AI (${i}/${n})…`, Math.round((i / n) * 100)),
       });
+      if (res.large) warnedLarge = true;
       if (res.patches.length) pad.commitInpaint(maskAlpha, res.patches);
       setProgress(''); return true;
     } catch (err) {
@@ -87,10 +88,11 @@ export function bindManualUnmark(ws, getOpts) {
         out: enc.blob, outType: o.type, url: URL.createObjectURL(enc.blob), width: imgCv.width, height: imgCv.height,
         status: 'done', badge: 'Đã xoá (tô tay)', note: `AI inpainting (${$('#ue-provider').textContent})`, error: '',
       });
-      const tpl = pad.getCombinedMaskPct(); if (tpl) { savedMask = tpl; savedFromId = item.id; }
+      const tpl = pad.getCombinedMaskPct(); if (tpl) savedMask = tpl;
       if (!ws.items.includes(item)) { ws.revoke(item); dlg.close(); return; }
       if (!wasDone) updateStats([item], performance.now() - t0);
-      dlg.close(); toast('Đã áp dụng kết quả tô tay');
+      const large = warnedLarge; dlg.close();
+      toast(large ? 'Đã áp dụng (lưu ý: vùng > 2048 px có thể hơi mờ)' : 'Đã áp dụng kết quả tô tay');
     } catch (err) { console.error(err); toast(`Lỗi xuất ảnh: ${err?.message || err}`); }
     finally { busy = false; ws.busy = false; setProgress(''); ws.render(); }
   }
@@ -127,12 +129,12 @@ export function bindManualUnmark(ws, getOpts) {
   // Phím tắt: [ ] đổi cỡ cọ (tương thích cả gõ Telex), Cmd/Ctrl+Z hoàn tác, Space để pan
   window.addEventListener('keydown', (e) => {
     if (!dlg.open || busy) return;
-    if (e.code === 'Space') { e.preventDefault(); if (!spacePan) { spacePan = true; stage.classList.add('panning'); cursor.classList.add('hidden'); } }
+    if (e.code === 'Space') { e.preventDefault(); document.activeElement?.blur?.(); if (!spacePan) { spacePan = true; stage.classList.add('panning'); cursor.classList.add('hidden'); } }
     else if (e.code === 'BracketLeft' || e.key === '[') { sizeInput.value = Math.max(6, +sizeInput.value - 6); fireChange('#ue-size'); syncButtons(); }
     else if (e.code === 'BracketRight' || e.key === ']') { sizeInput.value = Math.min(160, +sizeInput.value + 6); fireChange('#ue-size'); syncButtons(); }
     else if ((e.metaKey || e.ctrlKey) && (e.code === 'KeyZ' || e.code === 'KeyY')) { e.preventDefault(); if ((e.shiftKey || e.code === 'KeyY') ? pad?.redo() : pad?.undo()) syncButtons(); }
   });
-  window.addEventListener('keyup', (e) => { if (e.code === 'Space') { spacePan = false; stage.classList.remove('panning', 'dragging'); } });
+  window.addEventListener('keyup', (e) => { if (e.code === 'Space') { if (dlg.open) e.preventDefault(); spacePan = false; stage.classList.remove('panning', 'dragging'); } });
 
   $('#ue-brush').onclick = () => { mode = 'brush'; syncButtons(); };
   $('#ue-eraser').onclick = () => { mode = 'eraser'; syncButtons(); };
@@ -159,7 +161,7 @@ export function bindManualUnmark(ws, getOpts) {
     try {
       const { applyBatchMask, onAiStatus } = await loadAi(); onAiStatus(setAiText);
       await applyBatchMask(ws, savedMask, getOpts, {
-        skipId: savedFromId, signal: batchCtrl.signal,
+        signal: batchCtrl.signal,
         onProgress: (pct, msg) => { $('div', batchBar).style.width = `${pct}%`; batchHint.textContent = msg; },
       });
     } finally { batchCtrl = null; batchBar.classList.add('hidden'); $('div', batchBar).style.width = '0%'; syncBatch(); }
@@ -173,7 +175,7 @@ export function bindManualUnmark(ws, getOpts) {
         const bmp = it.out ? await createImageBitmap(it.out) : await decode(it.file);
         imgCv.width = maskCv.width = bmp.width; imgCv.height = maskCv.height = bmp.height;
         imgCv.getContext('2d').drawImage(bmp, 0, 0); bmp.close?.();
-        item = it; mode = 'brush'; pad = createMaskPad(maskCv, imgCv, 20);
+        item = it; mode = 'brush'; warnedLarge = false; pad = createMaskPad(maskCv, imgCv, 20);
         $('#ue-title').textContent = it.file.name; $('#ue-dims').textContent = `${imgCv.width}×${imgCv.height}`;
         setProgress(''); syncButtons(); dlg.showModal(); requestAnimationFrame(fitView);
       } catch (err) { console.error(err); toast(`Không mở được ảnh: ${err?.message || err}`); }

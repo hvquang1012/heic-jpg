@@ -9,7 +9,10 @@ export const HF_URL = `https://huggingface.co/othytenk/lama-int4-int8/resolve/ma
 
 const CACHE_NAME = 'md-studio-models-v1';
 const MIN_VALID_BYTES = 10_000_000;
-let inflight = null;
+// Chỉ thăm dò vendor/models/ khi chạy cục bộ (start.command); tránh lỗi 404 console trên GitHub Pages
+const IS_LOCAL_HOST = typeof location !== 'undefined'
+  && (/^(localhost|127\.|0\.0\.0\.0|\[::1\])/.test(location.hostname) || location.hostname.endsWith('.local'));
+let inflight = null, localAvail = null;
 
 async function openCache() {
   if (typeof caches === 'undefined') return null;
@@ -24,11 +27,15 @@ const looksValidResp = (res) => {
 
 // Kiểm tra nhanh xem model đã có sẵn (local hoặc Cache Storage) mà không tải về
 export async function checkModelCached() {
-  try {
-    const head = await fetch(LOCAL_URL, { method: 'HEAD' });
-    const len = +(head.headers.get('content-length') || 0);
-    if (looksValidResp(head) && (!len || len > MIN_VALID_BYTES)) return 'local';
-  } catch { /* không có bản local */ }
+  if (IS_LOCAL_HOST && localAvail !== false) {
+    if (localAvail === true) return 'local';
+    try {
+      const head = await fetch(LOCAL_URL, { method: 'HEAD' });
+      const len = +(head.headers.get('content-length') || 0);
+      if (looksValidResp(head) && (!len || len > MIN_VALID_BYTES)) { localAvail = true; return 'local'; }
+    } catch { /* không có bản local */ }
+    localAvail = false;
+  }
   const cache = await openCache();
   if (cache) {
     const hit = await cache.match(HF_URL);
@@ -73,14 +80,17 @@ async function fetchWithProgress(url, onProgress) {
 export function loadModelBuffer({ onProgress, confirmDownload } = {}) {
   if (inflight) return inflight;
   inflight = (async () => {
-    // 1. Thử file local (chạy offline hoàn toàn)
-    try {
-      const res = await fetch(LOCAL_URL);
-      if (looksValidResp(res)) {
-        const buf = await res.arrayBuffer();
-        if (buf.byteLength > MIN_VALID_BYTES) return { buffer: buf, source: 'local' };
-      }
-    } catch { /* bỏ qua nếu chưa đặt file local */ }
+    // 1. Thử file local (chạy offline hoàn toàn qua start.command)
+    if (IS_LOCAL_HOST && localAvail !== false) {
+      try {
+        const res = await fetch(LOCAL_URL);
+        if (looksValidResp(res)) {
+          const buf = await res.arrayBuffer();
+          if (buf.byteLength > MIN_VALID_BYTES) { localAvail = true; return { buffer: buf, source: 'local' }; }
+        }
+      } catch { /* bỏ qua nếu chưa đặt file local */ }
+      localAvail = false;
+    }
 
     // 2. Thử Cache Storage (đã tải trước đó)
     const cache = await openCache();

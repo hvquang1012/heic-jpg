@@ -11,8 +11,8 @@ ort.env.logLevel = 'error';
 // Khế ước tensor của LaMa ONNX (lama_int4_int8_r4.onnx, đã kiểm thực tế khi khởi tạo):
 // - Input ảnh: float32 [1, 3, 512, 512] NCHW, RGB chuẩn hoá dải 0..1 (chia 255).
 // - Input mask: float32 [1, 1, 512, 512] NCHW, nhị phân 0 hoặc 1 (1 = vùng cần xoá, mọi pixel > 0 gán 1).
-// - Output: float32 [1, 3, 512, 512] NCHW, RGB dải 0..255 (tự nhân 255 nếu model khác trả dải 0..1).
-let session = null, provider = '', io = null, backupBytes = null, verifiedRun = false;
+// - Output: float32 [1, 3, 512, 512] NCHW, RGB dải 0..255 (cố định scale = 1 cho lama_int4_int8_r4.onnx; chỉ hiệu chuẩn 1 lần trên pixel sáng chưa mask nếu dùng model khác).
+let session = null, provider = '', io = null, backupBytes = null, verifiedRun = false, outScale = 0;
 
 function readMeta(sess) {
   const names = sess.inputNames || [], outs = sess.outputNames || [];
@@ -42,7 +42,7 @@ async function initSession(modelBuffer, forceWasm = false) {
   const bytes = new Uint8Array(modelBuffer);
   if (session && (!forceWasm || provider === 'wasm')) return { provider, io };
   if (session) { try { await session.release?.(); } catch {} session = null; }
-  verifiedRun = false;
+  verifiedRun = false; outScale = 0;
 
   const hasGpu = !forceWasm && typeof navigator !== 'undefined' && 'gpu' in navigator
     && !!(await navigator.gpu.requestAdapter().catch(() => null));
@@ -90,9 +90,16 @@ async function runModel(rgba, mask) {
   }
   const outTensor = outMap[io.outName];
   const out = outTensor.data;
-  let maxVal = 0;
-  for (let i = 0; i < out.length; i += 97) if (out[i] > maxVal) maxVal = out[i];
-  const scale = maxVal <= 1.5 ? 255 : 1;
+  // Xác định thang output 1 lần theo pixel sáng ngoài mask (mặc định 1 để crop tối/đen không bị nhân 255)
+  if (!outScale) {
+    let bestIn = 0, bestOut = 0;
+    for (let i = 0; i < plane; i += 17) {
+      if (mask[i] > 16) continue;
+      for (let c = 0; c < 3; c++) { const v = rgba[i * 4 + c]; if (v > bestIn) { bestIn = v; bestOut = Math.abs(out[c * plane + i]); } }
+    }
+    if (bestIn >= 64) outScale = bestOut <= 2 ? 255 : 1;
+  }
+  const scale = outScale || 1;
   const outRgba = new Uint8ClampedArray(plane * 4);
   for (let i = 0, k = 0; i < plane; i++, k += 4) {
     outRgba[k] = Math.max(0, Math.min(255, Math.round(out[i] * scale)));
