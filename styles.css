@@ -541,6 +541,7 @@ dialog::backdrop { background: rgba(22, 22, 63, .6); backdrop-filter: blur(4px);
 .video-head { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; align-items: center; }
 .video-meta { min-width: 0; }
 .video-card.error .sub-line { white-space: normal; }
+.video-warn { font-size: 12.5px; font-weight: 700; color: var(--warn); background: var(--warn-soft); padding: 7px 11px; border-radius: 12px; }
 .video-prog { display: flex; flex-direction: column; gap: 4px; }
 .video-prog-text { font-size: 13px; font-weight: 700; color: var(--primary); }
 .video-body { display: flex; flex-direction: column; gap: 12px; }

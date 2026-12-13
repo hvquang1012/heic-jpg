@@ -101,7 +101,8 @@ js/ssim.js                  tính SSIM
 js/rename.js                đổi tên hàng loạt
 js/compare.js               hộp thoại so sánh trước / sau
 js/export.js                xuất ZIP và PDF gộp
-js/unmark/ui.js             tab Xoá logo: nhận file, hàng đợi Worker, so sánh, tải ZIP -clean
+js/unmark/ui.js             tab Xoá logo: nhận file, hàng đợi, toolbar & điều phối ảnh/video
+js/unmark/image-job.js      chạy pipeline xoá logo Gemini + vá viền AI cho từng ảnh
 js/unmark/gemini.js         nhận diện NCC, vị trí V1/V2, reverse alpha blending, làm mịn viền
 js/unmark/refine.js         khớp tinh size/sub-pixel theo cạnh |∇α|, hạ gain logo tối, mask dải cạnh AI
 js/unmark/gemini.worker.js  chạy xoá logo Gemini trong Web Worker
@@ -111,8 +112,9 @@ js/unmark/inpaint.js        cắt cụm 512×512 → Worker AI → trộn feathe
 js/unmark/inpaint.worker.js chạy LaMa ONNX 512×512 bằng onnxruntime-web (WebGPU / WASM)
 js/unmark/model-cache.js    tải model LaMa 1 lần có tiến độ, lưu Cache Storage, ưu tiên local
 js/unmark/video-catalog.js  bảng vị trí logo Gemini ✦ trên video Veo/Flow (1080p, 720p, scale cạnh ngắn)
-js/unmark/video.worker.js   Web Worker demux/mux mediabunny + WebCodecs H.264 + copy nguyên gói audio
-js/unmark/video.js          điều phối UI video: thẻ tiến độ, nút Huỷ, xem trước & contact sheet 8 mốc
+js/unmark/video-patch.js    vá ô logo trực tiếp trên mặt phẳng YUV (NV12/I420) theo colorSpace nguồn
+js/unmark/video.worker.js   Web Worker demux/mux mediabunny + WebCodecs H.264 + copy/transcode audio
+js/unmark/video.js          điều phối UI video: thẻ tiến độ, watchdog 30s, Huỷ, xem trước & contact sheet
 assets/unmark/              alpha map PNG (bg_48, bg_96, bg_v2_36, bg_v2_96) + LICENSE MIT
 vendor/                     thư viện đóng gói sẵn (gồm vendor/onnxruntime-web/, vendor/mediabunny/, chạy offline)
 vendor/models/              (tuỳ chọn, không commit) đặt lama_int4_int8_r4.onnx để chạy offline 100%

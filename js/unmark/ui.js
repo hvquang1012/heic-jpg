@@ -1,20 +1,16 @@
-// Tab Xoá logo: danh sách ảnh, hàng đợi Worker xoá logo Gemini, ép xoá từng ảnh, tải về.
-import { decode, encode, needsDecoder, createPool } from '../pipeline.js';
+// Tab Xoá logo: danh sách ảnh, hàng đợi Worker xoá logo Gemini, ép xoá từng ảnh, điều phối video & tải về.
 import { EXT, ACCEPT, updateStats, filesFromDrop, isAutoRun, queueThumb } from '../workspace.js';
 import { baseName, uniquePath } from '../rename.js';
 import { openCompare } from '../compare.js';
 import { exportZip } from '../export.js';
-import { ASSETS, getRoiBounds, resizeAlpha } from './gemini.js';
-import { loadMainTemplates, buildEdgeMaskBox } from './refine.js';
-import { checkModelCached } from './model-cache.js';
+import { ASSETS, resizeAlpha } from './gemini.js';
+import { buildEdgeMaskBox } from './refine.js';
 import { bindManualUnmark } from './editor.js';
+import { processUnmarkImage } from './image-job.js';
 import { initVideoUnmark, isVideoFile } from './video.js';
 import { $, fmtSize, fileName, toast } from '../util.js';
 
 const CONCURRENCY = 3;
-const geminiPool = createPool(new URL('./gemini.worker.js', import.meta.url), Math.min(3, navigator.hardwareConcurrency || 2));
-const getFallbackTemplates = () => (typeof OffscreenCanvas !== 'undefined' ? undefined : loadMainTemplates(ASSETS));
-
 const unmarkOptions = () => ({
   profile: $('#u-profile').value, smooth: $('#u-smooth').checked, aiFix: $('#u-ai-fix').checked,
   force: $('#u-force').checked, type: $('input[name=u-format]:checked').value, quality: +$('#u-quality').value,
@@ -35,12 +31,10 @@ class UnmarkWorkspace {
   }
 
   doneItems() { return this.items.filter((i) => i.out); }
+  hasPending() { return this.items.some((i) => i.status === 'pending') || this.video.hasPending(); }
 
   markDirty() {
-    if (this.items.some((i) => i.status === 'done' || i.status === 'skipped') && !this.dirty) {
-      this.dirty = true;
-      this.render();
-    }
+    if (this.items.some((i) => i.status === 'done' || i.status === 'skipped') && !this.dirty) { this.dirty = true; this.render(); }
   }
 
   bind() {
@@ -53,11 +47,7 @@ class UnmarkWorkspace {
     di.onchange = () => { this.add([...di.files].map((file) => ({ file, dir: file.webkitRelativePath.split('/').slice(0, -1).join('/') }))); di.value = ''; };
     ['dragenter', 'dragover'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('over'); }));
     ['dragleave', 'drop'].forEach((ev) => dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('over'); }));
-    dz.addEventListener('drop', async (e) => {
-      e.stopPropagation();
-      window.dispatchEvent(new CustomEvent('dropoverlay:hide'));
-      this.add(await filesFromDrop(e.dataTransfer));
-    });
+    dz.addEventListener('drop', async (e) => { e.stopPropagation(); window.dispatchEvent(new CustomEvent('dropoverlay:hide')); this.add(await filesFromDrop(e.dataTransfer)); });
     $('.start', r).onclick = () => this.run(); $('.clear', r).onclick = () => this.clear();
     $('.zip', r).onclick = () => { this.assignNames(); exportZip(this.doneItems(), 'anh-xoa-logo'); };
     this.list.addEventListener('click', async (e) => {
@@ -84,8 +74,7 @@ class UnmarkWorkspace {
     if (skipped > 0) toast(`Bỏ qua ${skipped} file không hỗ trợ`);
     for (const { file, dir } of ok) {
       const it = { id: this.nextId++, file, dir, status: 'pending', thumbUrl: null };
-      this.items.push(it);
-      queueThumb(it, () => this.items.includes(it), () => this.render());
+      this.items.push(it); queueThumb(it, () => this.items.includes(it), () => this.render());
     }
     this.render();
     if (isAutoRun()) this.run({ onlyPending: true });
@@ -103,33 +92,39 @@ class UnmarkWorkspace {
     }
   }
 
-  render() {
-    this.assignNames();
+  syncToolbar() {
     const done = this.doneItems(), skipped = this.items.filter((i) => i.status === 'skipped').length;
-    const pending = this.items.filter((i) => i.status === 'pending').length;
-    const allFinished = this.items.length > 0 && pending === 0 && done.length > 0 && !this.dirty;
-    this.dropzone.classList.toggle('compact', this.items.length > 0 || this.video.count > 0);
-    this.toolbar.classList.toggle('hidden', !this.items.length);
+    const imgPending = this.items.filter((i) => i.status === 'pending').length;
+    const vidCount = this.video.count, vidPending = this.video.items.filter((i) => i.status === 'pending').length;
+    const totalFiles = this.items.length + vidCount, pending = imgPending + vidPending;
+    const allFinished = this.items.length > 0 && imgPending === 0 && done.length > 0 && !this.dirty;
+    this.dropzone.classList.toggle('compact', totalFiles > 0);
+    this.toolbar.classList.toggle('hidden', totalFiles === 0);
     const zipBtn = $('.zip', this.root);
-    zipBtn.disabled = !done.length || this.busy;
-    zipBtn.classList.toggle('ready', !this.busy && allFinished);
-    const startBtn = $('.start', this.root);
-    startBtn.disabled = this.busy;
+    zipBtn.disabled = !done.length || this.busy; zipBtn.classList.toggle('ready', !this.busy && allFinished);
+    const startBtn = $('.start', this.root), busyAny = this.busy || this.video.busy;
+    startBtn.disabled = busyAny;
     if (this.busy) startBtn.textContent = `Đang xử lý (${this.batchDone}/${this.batchTotal})…`;
-    else if (pending > 0 && (done.length > 0 || skipped > 0) && !this.dirty) startBtn.textContent = `Xử lý tiếp (${pending})`;
-    else if ((done.length > 0 || skipped > 0) && this.dirty) startBtn.textContent = `Áp dụng lại (${this.items.length})`;
-    else if (pending === 0 && this.items.length > 0) startBtn.textContent = 'Chạy lại';
-    else startBtn.textContent = `Bắt đầu (${this.items.length})`;
+    else if (this.video.busy) startBtn.textContent = 'Đang xử lý video…';
+    else if (pending > 0 && (done.length > 0 || skipped > 0 || vidCount > vidPending) && !this.dirty) startBtn.textContent = `Xử lý tiếp (${pending})`;
+    else if ((done.length > 0 || skipped > 0) && this.dirty) startBtn.textContent = `Áp dụng lại (${totalFiles})`;
+    else if (pending === 0 && totalFiles > 0) startBtn.textContent = 'Chạy lại';
+    else startBtn.textContent = `Bắt đầu (${totalFiles})`;
 
     this.progBar.classList.toggle('hidden', !this.busy);
     this.progFill.style.width = `${this.batchTotal ? Math.round((this.batchDone / this.batchTotal) * 100) : 0}%`;
+    const parts = [];
+    if (this.items.length) parts.push(`<b>${this.items.length}</b> ảnh${done.length ? ` · đã xoá <b class="good">${done.length}</b>` : ''}${skipped ? ` · bỏ qua ${skipped}` : ''}`);
+    if (vidCount) parts.push(`<b>${vidCount}</b> video`);
+    $('.summary', this.root).innerHTML = this.busy ? `Đang xử lý <b>${this.batchDone}/${this.batchTotal}</b> ảnh (tổng ${this.items.length})` : parts.join(' · ');
+    window.dispatchEvent(new CustomEvent('workspace:change'));
+  }
 
-    $('.summary', this.root).innerHTML = this.busy
-      ? `Đang xử lý <b>${this.batchDone}/${this.batchTotal}</b> ảnh (tổng ${this.items.length})`
-      : `<b>${this.items.length}</b> ảnh${done.length ? ` · đã xoá <b class="good">${done.length}</b>` : ''}${skipped ? ` · bỏ qua ${skipped}` : ''}`;
+  render() {
+    this.assignNames();
+    this.syncToolbar();
     this.list.replaceChildren(...this.items.map((it) => this.renderRow(it)));
     this.manual?.sync();
-    window.dispatchEvent(new CustomEvent('workspace:change'));
   }
 
   renderRow(it) {
@@ -158,72 +153,22 @@ class UnmarkWorkspace {
     return row;
   }
 
-  async process(it, o, forceOverride = false) {
-    it.status = 'working'; it.error = it.note = it.badge = ''; it.needAiFix = false; it.logo = null; this.render();
-    let cv = null;
-    try {
-      const bmp = await decode(it.file), w = bmp.width, h = bmp.height;
-      const ctx = (cv = Object.assign(document.createElement('canvas'), { width: w, height: h })).getContext('2d');
-      ctx.drawImage(bmp, 0, 0); bmp.close?.();
-      const roi = getRoiBounds(w, h, o.profile), templates = await getFallbackTemplates();
-      const canAi = o.aiFix && !this.aiBroken && !!(await checkModelCached());
-      let res = { detected: false, score: 0 };
-      if (roi) {
-        const imgData = ctx.getImageData(roi.x, roi.y, roi.w, roi.h);
-        res = await geminiPool.run({
-          buffer: imgData.data.buffer, roiX: roi.x, roiY: roi.y, roiW: roi.w, roiH: roi.h,
-          imgW: w, imgH: h, profile: o.profile, force: o.force || forceOverride, smooth: o.smooth, templates,
-        }, [imgData.data.buffer]);
-      }
-      if (!res.detected) {
-        if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
-        if (!it.thumbUrl && !needsDecoder(it.file)) it.thumbUrl = URL.createObjectURL(it.file);
-        Object.assign(it, { out: null, outType: null, width: w, height: h, status: 'skipped', score: res.score, note: `Không thấy logo (NCC ${res.score.toFixed(2)})` });
-      } else {
-        ctx.putImageData(new ImageData(new Uint8ClampedArray(res.buffer), roi.w, roi.h), roi.x, roi.y);
-        const logo = { x: res.x, y: res.y, dx: res.dx || 0, dy: res.dy || 0, size: res.size, tpl: res.tpl, profile: res.profile, residual: res.residual };
-        let aiFixed = false;
-        if (canAi && !this.aiBroken) {
-          try { const { repairHaloWithAi } = await import('./inpaint.js'); await repairHaloWithAi(cv, logo, this.manual.setAiText); aiFixed = true; }
-          catch (e) { this.aiBroken = true; console.warn('Vá viền AI lỗi, tạm tắt AI cho lượt chạy này:', e); }
-        }
-        const enc = await encode(cv, o.type, { level: o.type === 'image/png' ? 'none' : 'custom', quality: o.quality });
-        if (it.url) URL.revokeObjectURL(it.url);
-        Object.assign(it, {
-          out: enc.blob, outType: o.type, url: URL.createObjectURL(enc.blob), width: w, height: h, status: 'done',
-          score: res.score, logo, residual: res.residual, needAiFix: Boolean(res.hasHalo && !aiFixed),
-          badge: aiFixed ? (res.forced ? 'Đã ép xoá + vá AI' : 'Đã xoá + vá AI') : (res.forced ? 'Đã ép xoá' : 'Đã xoá'),
-          note: `${res.profile} ${res.size}px, độ tin cậy ${res.score.toFixed(2)}`,
-        });
-      }
-    } catch (err) {
-      console.error(err); if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
-      Object.assign(it, { out: null, outType: null, status: 'error', error: String(err?.message || err) });
-    } finally { if (cv) cv.width = cv.height = 0; }
-    if (!this.items.includes(it)) return this.revoke(it);
-    this.render();
-  }
-
   async forceOne(it) {
     if (this.busy || it.status === 'working') return;
     if ((it.score ?? 1) < 0.15 && !confirm('Ảnh này gần như chắc chắn không có logo Gemini, ép xoá có thể làm hỏng ảnh. Tiếp tục?')) return;
     const wasDone = it.status === 'done', t0 = performance.now();
     this.busy = true; this.aiBroken = false;
-    try { await this.process(it, unmarkOptions(), true); }
+    try { await processUnmarkImage(it, unmarkOptions(), this, true); }
     finally { this.busy = false; this.render(); }
     if (!wasDone && it.status === 'done' && this.items.includes(it)) updateStats([it], performance.now() - t0);
   }
 
   async run({ onlyPending = false } = {}) {
-    if (this.busy) {
-      if (onlyPending) this.pendingAutoRun = true;
-      return;
-    }
+    if (this.video.count && (!onlyPending || this.video.hasPending())) this.video.run({ onlyPending });
+    if (this.busy) { if (onlyPending) this.pendingAutoRun = true; return; }
     const pendingItems = this.items.filter((i) => i.status === 'pending');
-    const queue = (onlyPending || (pendingItems.length > 0 && !this.dirty))
-      ? pendingItems
-      : this.items.filter((i) => i.status !== 'working');
-    if (!queue.length) return onlyPending ? undefined : toast('Chưa có ảnh nào');
+    const queue = (onlyPending || (pendingItems.length > 0 && !this.dirty)) ? pendingItems : this.items.filter((i) => i.status !== 'working');
+    if (!queue.length) return onlyPending || this.video.count ? undefined : toast('Chưa có ảnh hoặc video nào');
     const prevDone = new Set(queue.filter((i) => i.status === 'done')), ran = [], o = unmarkOptions();
     this.dirty = false; this.busy = true; this.aiBroken = false;
     this.batchTotal = queue.length; this.batchDone = 0; this.render();
@@ -233,10 +178,7 @@ class UnmarkWorkspace {
         while (next < queue.length) {
           const it = queue[next++];
           if (!this.items.includes(it)) { this.batchDone++; continue; }
-          ran.push(it);
-          await this.process(it, o);
-          this.batchDone++;
-          this.render();
+          ran.push(it); await processUnmarkImage(it, o, this); this.batchDone++; this.render();
         }
       }));
     } finally { this.busy = false; this.render(); }
@@ -245,10 +187,7 @@ class UnmarkWorkspace {
     const skipped = active.filter((i) => i.status === 'skipped').length, errors = active.filter((i) => i.status === 'error').length;
     if (newDone.length) updateStats(newDone, ms);
     toast(`Đã xoá ${cleaned.length}/${active.length} ảnh trong ${(ms / 1000).toFixed(1)}s${skipped ? ` · bỏ qua ${skipped}` : ''}${errors ? ` · ${errors} lỗi` : ''}`);
-    if (this.pendingAutoRun && this.items.some((i) => i.status === 'pending')) {
-      this.pendingAutoRun = false;
-      this.run({ onlyPending: true });
-    }
+    if (this.pendingAutoRun && this.items.some((i) => i.status === 'pending')) { this.pendingAutoRun = false; this.run({ onlyPending: true }); }
   }
 }
 

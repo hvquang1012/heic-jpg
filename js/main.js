@@ -187,7 +187,7 @@ function initAutoRun(allSpaces) {
     toast(on ? '⚡ Đã bật Tự động chạy khi thêm ảnh' : 'Đã tắt Tự động chạy');
     if (on) {
       const ws = allSpaces[activeTabName()];
-      if (ws?.items.some((i) => i.status === 'pending')) ws.run({ onlyPending: true });
+      if (ws?.hasPending ? ws.hasPending() : ws?.items.some((i) => i.status === 'pending')) ws.run({ onlyPending: true });
     }
   });
 }
