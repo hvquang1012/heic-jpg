@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Kiểm thử xoá logo video: unit test catalog + E2E WebCodecs (BT.709, BT.601, Vorbis) + đo ΔRGB & PSNR bằng ffmpeg.
+// Kiểm thử xoá logo video: unit test catalog + E2E WebCodecs (HW & SW padded decoder) + ΔRGB/PSNR ffmpeg thuần.
 // Cách dùng: node tools/test-unmark-video.mjs [thu-muc-mau] [--sheet-out sheet.png] [--compare-out compare.png]
 import fs from 'node:fs';
 import os from 'node:os';
@@ -39,10 +39,7 @@ function findChrome() {
   if (process.platform === 'darwin') {
     try {
       const apps = execFileSync('mdfind', ["kMDItemCFBundleIdentifier == 'com.google.Chrome' || kMDItemCFBundleIdentifier == 'com.google.chrome.for.testing' || kMDItemCFBundleIdentifier == 'org.chromium.Chromium' || kMDItemCFBundleIdentifier == 'com.microsoft.edgemac'"]).toString().trim().split('\n').filter(Boolean);
-      for (const app of apps) {
-        const bin = path.join(app, 'Contents/MacOS', path.basename(app, '.app'));
-        if (fs.existsSync(bin)) return bin;
-      }
+      for (const app of apps) { const bin = path.join(app, 'Contents/MacOS', path.basename(app, '.app')); if (fs.existsSync(bin)) return bin; }
     } catch { /* bỏ qua */ }
   }
   return null;
@@ -55,8 +52,7 @@ function startServer(sampleMap, outDir) {
       const headers = { 'Cross-Origin-Opener-Policy': 'same-origin', 'Cross-Origin-Embedder-Policy': 'require-corp' };
       if (req.method === 'POST' && urlPath.startsWith('/__out__/')) {
         const dst = path.join(outDir, path.basename(urlPath.slice('/__out__/'.length)));
-        const ws = fs.createWriteStream(dst);
-        req.pipe(ws);
+        const ws = fs.createWriteStream(dst); req.pipe(ws);
         ws.on('finish', () => { res.writeHead(200, headers); res.end('ok'); });
         return;
       }
@@ -70,15 +66,11 @@ function startServer(sampleMap, outDir) {
   });
 }
 
-async function runBrowserE2E(chromeBin, port, sampleList, sheetName, cancelName) {
+async function runBrowserE2E(chromeBin, port, sampleList, { sheetName = '', cancelName = '', extraFlags = [] } = {}) {
   const userDir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-video-cdp-'));
-  const q = new URLSearchParams({
-    run: '1', upload: '1',
-    samples: sampleList.map((s) => `${s.name}:${s.expectFound ? 1 : 0}:${s.audioMode || 'exact'}`).join(','),
-    sheet: sheetName, cancel: cancelName,
-  });
+  const q = new URLSearchParams({ run: '1', upload: '1', samples: sampleList.map((s) => `${s.name}:${s.expectFound ? 1 : 0}:${s.audioMode || 'exact'}`).join(','), sheet: sheetName, cancel: cancelName });
   const url = `http://127.0.0.1:${port}/tools/video-test.html?${q}`;
-  const proc = spawn(chromeBin, ['--headless=new', '--no-first-run', '--no-default-browser-check', `--user-data-dir=${userDir}`, '--remote-debugging-port=0', url], { stdio: ['ignore', 'ignore', 'pipe'] });
+  const proc = spawn(chromeBin, ['--headless=new', '--no-first-run', '--no-default-browser-check', ...extraFlags, `--user-data-dir=${userDir}`, '--remote-debugging-port=0', url], { stdio: ['ignore', 'ignore', 'pipe'] });
   try {
     let wsUrl = null;
     for await (const chunk of proc.stderr) { const m = chunk.toString().match(/DevTools listening on (ws:\/\/[^\s]+)/); if (m) { wsUrl = m[1]; break; } }
@@ -109,14 +101,30 @@ async function runBrowserE2E(chromeBin, port, sampleList, sheetName, cancelName)
     }
     ws.close(); throw new Error('Hết thời gian chờ kết quả kiểm thử trình duyệt');
   } finally {
-    proc.kill(); await new Promise((r) => setTimeout(r, 200)); fs.rmSync(userDir, { recursive: true, force: true });
+    proc.kill(); await new Promise((r) => setTimeout(r, 300)); fs.rmSync(userDir, { recursive: true, force: true });
   }
 }
 
-runCatalogUnitTests();
+function reportPass(label, res, sampleByName, outDir) {
+  console.log(`=== ${label} ===`);
+  let allOk = Boolean(res.ok);
+  for (const r of res.results) {
+    if (!r.expectFound) { console.log(`  ${r.ok ? 'PASS' : 'FAIL'} [no-logo] ${r.name}: type=${r.type} ncc=${(r.score || 0).toFixed(3)} (${r.elapsedMs}ms)`); continue; }
+    const spec = sampleByName.get(r.name), outPath = path.join(outDir, r.name);
+    const qm = r.ok && fs.existsSync(outPath) ? verifyColorAndPsnr({ inPath: spec.filePath, outPath, gtPath: spec.gtPath, width: r.srcW, height: r.srcH, logo: { x: r.pos.x, y: r.pos.y, size: r.size } }) : null;
+    const matrixOk = !spec.expectMatrix || qm?.outColorSpace === spec.expectMatrix;
+    const rowOk = r.ok && Boolean(qm?.colorOk && qm?.psnrOk && matrixOk);
+    if (!rowOk) allOk = false;
+    const psnrStr = qm?.logoPsnr != null ? ` psnr=${qm.logoPsnr.toFixed(1)}dB` : '';
+    const warnStr = r.warnings?.length ? ` [${r.warnings.join('; ')}]` : '', errStr = r.error ? ` err=${r.error}` : '';
+    console.log(`  ${rowOk ? 'PASS' : 'FAIL'} ${r.name} (${r.srcW}x${r.srcH}): fr=${r.outFrames}/${r.srcFrames} aud=${r.outAudio}/${r.srcAudio}(${r.audioMode === 'transcode' ? 'transcoded' : `exact=${r.audioExact}`}) cs=${qm?.outColorSpace}/${qm?.outColorRange} ΔRGB=${qm?.outsideMeanAbsDiff.toFixed(2)}${psnrStr} time=${(r.elapsedMs / 1000).toFixed(2)}s${warnStr}${errStr}`);
+  }
+  if (res.cancelTest) console.log(`  ${res.cancelTest.ok ? 'PASS' : 'FAIL'} [cancel]: type=${res.cancelTest.type} prog=${res.cancelTest.progCount} (${res.cancelTest.elapsedMs}ms)`);
+  return allOk;
+}
 
-const args = process.argv.slice(2);
-let sampleDir = null, sheetOut = null, compareOut = null;
+runCatalogUnitTests();
+const args = process.argv.slice(2); let sampleDir = null, sheetOut = null, compareOut = null;
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--sheet-out' && args[i + 1]) sheetOut = args[++i];
   else if (args[i] === '--compare-out' && args[i + 1]) compareOut = args[++i];
@@ -125,9 +133,8 @@ for (let i = 0; i < args.length; i++) {
 const chromeBin = findChrome();
 if (!chromeBin) { console.log('Bỏ qua E2E WebCodecs (không tìm thấy Chrome/Chromium; mở tools/video-test.html trong trình duyệt).'); process.exit(0); }
 
-const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-video-samples-'));
-const outDir = path.join(tmpDir, 'out'); fs.mkdirSync(outDir);
-const sampleList = [];
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'md-video-samples-')), outDir = path.join(tmpDir, 'out');
+fs.mkdirSync(outDir); const sampleList = [];
 try {
   if (sampleDir && fs.existsSync(sampleDir)) {
     for (const f of fs.readdirSync(sampleDir).filter((n) => /\.(mp4|mov|webm)$/i.test(n)).sort()) {
@@ -139,36 +146,18 @@ try {
   const { srv, port } = await startServer(new Map(sampleList.map((s) => [s.name, s.filePath])), outDir);
   try {
     const sheetName = sampleList.find((s) => s.expectFound && s.name === '20260615-2.mp4')?.name || 'bench-1080p-8s.mp4';
-    const res = await runBrowserE2E(chromeBin, port, sampleList, sheetName, 'bench-1080p-8s.mp4');
-    console.log('=== Kết quả kiểm thử video E2E (YUV patch + màu ffmpeg + PSNR + Audio) ===');
-    let allOk = Boolean(res.ok);
-    for (const r of res.results) {
-      if (!r.expectFound) {
-        console.log(`  ${r.ok ? 'PASS' : 'FAIL'} [no-logo] ${r.name}: type=${r.type} ncc=${(r.score || 0).toFixed(3)} (${r.elapsedMs}ms)`);
-        continue;
-      }
-      const spec = sampleByName.get(r.name), outPath = path.join(outDir, r.name);
-      const qm = r.ok && fs.existsSync(outPath)
-        ? verifyColorAndPsnr({ inPath: spec.filePath, outPath, gtPath: spec.gtPath, width: r.srcW, height: r.srcH, logo: { x: r.pos.x, y: r.pos.y, size: r.size } })
-        : null;
-      const matrixOk = !spec.expectMatrix || qm?.outColorSpace === spec.expectMatrix;
-      const rowOk = r.ok && Boolean(qm?.colorOk && qm?.psnrOk && matrixOk);
-      if (!rowOk) allOk = false;
-      const psnrStr = qm?.logoPsnr != null ? ` psnr=${qm.logoPsnr.toFixed(1)}dB` : '';
-      const warnStr = r.warnings?.length ? ` [${r.warnings.join('; ')}]` : '';
-      const errStr = r.error ? ` err=${r.error}` : '';
-      console.log(`  ${rowOk ? 'PASS' : 'FAIL'} ${r.name} (${r.srcW}x${r.srcH}): fr=${r.outFrames}/${r.srcFrames} aud=${r.outAudio}/${r.srcAudio}(${r.audioMode === 'transcode' ? 'transcoded' : `exact=${r.audioExact}`}) cs=${qm?.outColorSpace}/${qm?.outColorRange} ΔRGB=${qm?.outsideMeanAbsDiff.toFixed(2)}${psnrStr} time=${(r.elapsedMs / 1000).toFixed(2)}s${warnStr}${errStr}`);
-    }
-    if (res.cancelTest) console.log(`  ${res.cancelTest.ok ? 'PASS' : 'FAIL'} [cancel]: type=${res.cancelTest.type} prog=${res.cancelTest.progCount} (${res.cancelTest.elapsedMs}ms)`);
-    if (sheetOut && res.sheetPng) fs.writeFileSync(sheetOut, Buffer.from(res.sheetPng.replace(/^data:image\/png;base64,/, ''), 'base64'));
+    const res1 = await runBrowserE2E(chromeBin, port, sampleList, { sheetName, cancelName: 'bench-1080p-8s.mp4' });
+    let ok = reportPass('E2E WebCodecs (Hardware NV12 + màu ffmpeg thuần + PSNR + Audio)', res1, sampleByName, outDir);
+    if (sheetOut && res1.sheetPng) fs.writeFileSync(sheetOut, Buffer.from(res1.sheetPng.replace(/^data:image\/png;base64,/, ''), 'base64'));
     if (compareOut) {
-      const cmpPairs = ['bt601-sample.mp4', '20260615-2.mp4', 'bench-1080p-8s.mp4']
-        .filter((n) => sampleByName.has(n) && fs.existsSync(path.join(outDir, n)))
-        .slice(0, 2)
-        .map((n) => ({ inPath: sampleByName.get(n).filePath, outPath: path.join(outDir, n), timeSec: 1.0 }));
-      if (cmpPairs.length) { renderColorComparePng(cmpPairs, compareOut); console.log(`Đã lưu ảnh so màu trước/sau: ${compareOut}`); }
+      const cmpPairs = ['bt601-sample.mp4', '20260615-2.mp4'].filter((n) => sampleByName.has(n) && fs.existsSync(path.join(outDir, n))).map((n) => ({ inPath: sampleByName.get(n).filePath, outPath: path.join(outDir, n), timeSec: 1.0 }));
+      if (cmpPairs.length) renderColorComparePng(cmpPairs, compareOut);
     }
-    if (!allOk) process.exitCode = 1;
+    // Lượt 2: Software decoder (--disable-accelerated-video-decode) tạo khung I420 đệm 864×482 / 1920×1088 như Chrome Win/Linux
+    const swSamples = ['bt601-sample.mp4', 'untagged-sample.mp4', 'bench-1080p-8s.mp4'].map((n) => sampleByName.get(n)).filter(Boolean);
+    const res2 = await runBrowserE2E(chromeBin, port, swSamples, { extraFlags: ['--disable-accelerated-video-decode'] });
+    ok = reportPass('E2E Software Decoder mô phỏng Win/Linux (I420 padded 864×482 / 1920×1088)', res2, sampleByName, outDir) && ok;
+    if (!ok) process.exitCode = 1;
   } finally { srv.close(); }
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });

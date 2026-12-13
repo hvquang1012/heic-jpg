@@ -58,7 +58,7 @@
         let progCount = 0, sentCancel = false;
         w.onmessage = (e) => {
           const d = e.data;
-          if (d.type === 'meta') return;
+          if (d.type === 'meta' || d.type === 'alive') return;
           if (d.type === 'progress') {
             progCount++;
             if (cancelAtProgress && !sentCancel) { sentCancel = true; w.postMessage({ type: 'cancel', id }); }
