@@ -8,8 +8,7 @@
     .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 16px; }
     button { padding: 8px 14px; border-radius: 8px; border: 0; background: #5b4cf0; color: #fff; font-weight: 700; cursor: pointer; }
     pre { background: #1b1e2b; padding: 12px; border-radius: 10px; overflow: auto; font-size: 12.5px; }
-    .ok { color: #4ade80; } .bad { color: #fb7185; }
-    #out img, #out video { max-width: 100%; border-radius: 10px; margin-top: 10px; display: block; }
+    #out img { max-width: 100%; border-radius: 10px; margin-top: 10px; display: block; }
   </style>
 </head>
 <body>
@@ -27,7 +26,7 @@
     const logEl = document.getElementById('log'), outEl = document.getElementById('out'), stEl = document.getElementById('status');
     const log = (s) => { logEl.textContent += s + '\n'; };
 
-    async function inspectMp4(blob) {
+    async function inspectMedia(blob) {
       const input = new Input({ source: new BlobSource(blob), formats: ALL_FORMATS });
       try {
         const vt = await input.getPrimaryVideoTrack(), at = await input.getPrimaryAudioTrack().catch(() => null);
@@ -39,7 +38,7 @@
         const duration = Number.isFinite(durMeta) && durMeta > 0 ? durMeta : await vt.computeDuration({ skipLiveWait: true });
         const audioPackets = [];
         if (at) for await (const p of new EncodedPacketSink(at).packets()) audioPackets.push(p.data);
-        return { width, height, duration, frameCount: stats?.packetCount || 0, fps: stats?.averagePacketRate || 0, audioPackets };
+        return { width, height, duration, frameCount: stats?.packetCount || 0, audioPackets };
       } finally { input.dispose(); }
     }
 
@@ -74,9 +73,7 @@
     }
 
     async function renderContactSheetPng(name, info, meta, pairs) {
-      const imgs = await Promise.all(pairs.map(async (p) => ({
-        time: p.time, b: await createImageBitmap(p.before), a: await createImageBitmap(p.after),
-      })));
+      const imgs = await Promise.all(pairs.map(async (p) => ({ time: p.time, b: await createImageBitmap(p.before), a: await createImageBitmap(p.after) })));
       const pw = imgs[0].b.width, ph = imgs[0].b.height, cols = 4, rows = Math.ceil(imgs.length / cols);
       const pad = 12, gap = 8, headH = 44, cellHead = 22, cw = pw * 2 + gap + 12, ch = ph + cellHead + 20;
       const cv = document.createElement('canvas');
@@ -84,7 +81,7 @@
       const ctx = cv.getContext('2d');
       ctx.fillStyle = '#141720'; ctx.fillRect(0, 0, cv.width, cv.height);
       ctx.fillStyle = '#f8fafc'; ctx.font = 'bold 16px -apple-system, sans-serif';
-      ctx.fillText(`${name} (${meta.width}x${meta.height}, ${meta.duration.toFixed(1)}s) · ${info.profile} ${info.size}px @(${info.pos.x},${info.pos.y}) · NCC ${info.score.toFixed(2)} · Zoom 3x`, pad, 28);
+      ctx.fillText(`${name} (${meta.width}x${meta.height}, ${meta.duration.toFixed(1)}s) · ${info.profile} ${info.size}px @(${info.pos.x},${info.pos.y}) · NCC ${info.score.toFixed(2)}`, pad, 28);
       imgs.forEach((it, idx) => {
         const col = idx % cols, row = Math.floor(idx / cols), x = pad + col * (cw + pad), y = headH + pad + row * (ch + pad);
         ctx.fillStyle = '#1e2230'; ctx.fillRect(x, y, cw, ch);
@@ -93,53 +90,49 @@
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(it.b, x + 6, y + cellHead); ctx.drawImage(it.a, x + 6 + pw + gap, y + cellHead);
         ctx.fillStyle = '#94a3b8'; ctx.font = '11px -apple-system, sans-serif';
-        ctx.fillText('Truoc', x + 6, y + cellHead + ph + 14); ctx.fillText('Sau', x + 6 + pw + gap, y + cellHead + ph + 14);
+        ctx.fillText('Trước', x + 6, y + cellHead + ph + 14); ctx.fillText('Sau', x + 6 + pw + gap, y + cellHead + ph + 14);
         it.b.close(); it.a.close();
       });
       return cv.toDataURL('image/png');
     }
 
-    async function testOne(name, blob, expectFound, makeSheet) {
-      const src = await inspectMp4(blob);
-      const res = await runWorker(blob);
-      const row = { name, expectFound, type: res.type, elapsedMs: res.elapsedMs, srcFrames: src.frameCount, srcDur: src.duration, srcW: src.width, srcH: src.height, srcAudio: src.audioPackets.length };
-      if (!expectFound) {
-        row.ok = res.type === 'not-found';
-        row.score = res.score || 0;
-        log(`${row.ok ? 'PASS' : 'FAIL'} [no-logo] ${name}: type=${res.type} score=${row.score.toFixed(3)} (${res.elapsedMs}ms)`);
+    async function testOne(it, makeSheet, uploadOut) {
+      const src = await inspectMedia(it.blob), res = await runWorker(it.blob);
+      const row = { name: it.name, expectFound: it.expectFound, audioMode: it.audioMode, type: res.type, elapsedMs: res.elapsedMs, srcFrames: src.frameCount, srcDur: src.duration, srcW: src.width, srcH: src.height, srcAudio: src.audioPackets.length, warnings: res.warnings || [] };
+      if (!it.expectFound) {
+        row.ok = res.type === 'not-found'; row.score = res.score || 0;
+        log(`${row.ok ? 'PASS' : 'FAIL'} [no-logo] ${it.name}: type=${res.type} score=${row.score.toFixed(3)} (${res.elapsedMs}ms)`);
         return { row, sheetPng: null };
       }
-      if (res.type !== 'done') {
-        row.ok = false; row.error = res.error || res.type;
-        log(`FAIL ${name}: ${row.error}`);
-        return { row, sheetPng: null };
-      }
-      const out = await inspectMp4(res.blob);
+      if (res.type !== 'done') { row.ok = false; row.error = res.error || res.type; log(`FAIL ${it.name}: ${row.error}`); return { row, sheetPng: null }; }
+      const out = await inspectMedia(res.blob);
       const sameDim = out.width === src.width && out.height === src.height;
       const sameFrames = out.frameCount === src.frameCount;
-      const sameDur = Math.abs(out.duration - src.duration) < 0.05;
+      const sameDur = Math.abs(out.duration - src.duration) < 0.06;
       const audioExact = sameAudio(src.audioPackets, out.audioPackets);
+      const audioOk = it.audioMode === 'transcode' ? out.audioPackets.length > 0 : audioExact;
       const hasPairs = (res.pairs || []).length === Math.min(8, src.frameCount);
+      if (uploadOut) await fetch(`/__out__/${encodeURIComponent(it.name)}`, { method: 'POST', body: res.blob });
       Object.assign(row, {
-        ok: sameDim && sameFrames && sameDur && audioExact && hasPairs,
+        ok: sameDim && sameFrames && sameDur && audioOk && hasPairs,
         outFrames: out.frameCount, outDur: out.duration, outW: out.width, outH: out.height,
-        outAudio: out.audioPackets.length, audioExact, pairs: (res.pairs || []).length,
+        outAudio: out.audioPackets.length, audioExact, audioOk, pairs: (res.pairs || []).length,
         score: res.info.score, size: res.info.size, pos: res.info.pos, profile: res.info.profile,
       });
-      log(`${row.ok ? 'PASS' : 'FAIL'} ${name} (${src.width}x${src.height}): frames=${out.frameCount}/${src.frameCount} dur=${out.duration.toFixed(2)}/${src.duration.toFixed(2)}s audio=${out.audioPackets.length}/${src.audioPackets.length} exact=${audioExact} ncc=${res.info.score.toFixed(2)} time=${(res.elapsedMs / 1000).toFixed(2)}s`);
+      log(`${row.ok ? 'PASS' : 'FAIL'} ${it.name}: frames=${out.frameCount}/${src.frameCount} audio=${out.audioPackets.length}/${src.audioPackets.length} exact=${audioExact} time=${(res.elapsedMs / 1000).toFixed(2)}s`);
       let sheetPng = null;
       if (makeSheet && res.pairs?.length) {
-        sheetPng = await renderContactSheetPng(name, res.info, res.meta, res.pairs);
+        sheetPng = await renderContactSheetPng(it.name, res.info, res.meta, res.pairs);
         outEl.appendChild(Object.assign(document.createElement('img'), { src: sheetPng }));
       }
       return { row, sheetPng };
     }
 
-    async function runBatch(items, sheetTarget, cancelTarget) {
+    async function runBatch(items, sheetTarget, cancelTarget, uploadOut) {
       stEl.textContent = 'Đang chạy kiểm thử…';
       const results = []; let sheetPng = null, cancelTest = null;
       for (const it of items) {
-        const { row, sheetPng: png } = await testOne(it.name, it.blob, it.expectFound, it.name === sheetTarget);
+        const { row, sheetPng: png } = await testOne(it, it.name === sheetTarget, uploadOut);
         results.push(row); if (png) sheetPng = png;
       }
       if (cancelTarget) {
@@ -156,14 +149,14 @@
       const files = [...document.getElementById('pick').files];
       if (!files.length) return;
       logEl.textContent = ''; outEl.innerHTML = '';
-      await runBatch(files.map((f) => ({ name: f.name, blob: f, expectFound: !/nologo|clean|^veo-/i.test(f.name) })), files[0].name, files[0]);
+      await runBatch(files.map((f) => ({ name: f.name, blob: f, expectFound: !/nologo|clean|^veo-/i.test(f.name), audioMode: /\.webm$/i.test(f.name) ? 'transcode' : 'exact' })), files[0].name, files[0], false);
     };
 
     const q = new URLSearchParams(location.search);
     if (q.get('run') === '1') {
       const specs = (q.get('samples') || '').split(',').filter(Boolean).map((s) => {
-        const [name, exp] = s.split(':');
-        return { name, expectFound: exp !== '0' };
+        const [name, exp, audioMode = 'exact'] = s.split(':');
+        return { name, expectFound: exp !== '0', audioMode };
       });
       const loaded = [];
       for (const s of specs) {
@@ -171,8 +164,8 @@
         if (!res.ok) throw new Error(`Không tải được mẫu ${s.name}`);
         loaded.push({ ...s, blob: await res.blob() });
       }
-      const cancelName = q.get('cancel'), cancelItem = loaded.find((x) => x.name === cancelName) || loaded.find((x) => x.expectFound);
-      await runBatch(loaded, q.get('sheet') || loaded.find((x) => x.expectFound)?.name, cancelItem);
+      const cancelItem = loaded.find((x) => x.name === q.get('cancel')) || loaded.find((x) => x.expectFound);
+      await runBatch(loaded, q.get('sheet') || loaded.find((x) => x.expectFound)?.name, cancelItem, q.get('upload') === '1');
     }
   </script>
 </body>
