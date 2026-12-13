@@ -4,9 +4,9 @@ import {
   EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output, VideoSampleSink, canEncodeAudio,
 } from '../../vendor/mediabunny/mediabunny.min.mjs';
 import { VIDEO_ALPHA_FILE, VIDEO_ALPHA_SIZE, getVideoRoiBounds, detectLogoAcrossFrames } from './video-catalog.js';
-import { createFramePatcher } from './video-patch.js';
+import { createFramePatcher, EMPTY_COLOR_SPACE, stripAvcDescColor } from './video-patch.js';
 
-const BATCH_SIZE = 32, MAX_QUEUE = 8, PROG_EVERY = 10, KEYFRAME_SEC = 2;
+const BATCH_SIZE = 32, MAX_QUEUE = 8, PROG_EVERY = 10, KEYFRAME_SEC = 2, ALIVE_MS = 5000;
 const SAFE_MP4_AUDIO = new Set(['aac', 'mp3', 'opus', 'flac', 'ac3', 'eac3', 'pcm-s16', 'pcm-s16be', 'pcm-s24', 'pcm-s24be', 'pcm-f32']);
 const AVC_LEVELS = [['1f', 3600, 108000, 14e6], ['20', 5120, 216000, 20e6], ['28', 8192, 245760, 20e6], ['29', 8192, 245760, 50e6], ['2a', 8704, 522240, 50e6], ['32', 22080, 589824, 135e6], ['33', 36864, 983040, 240e6], ['34', 36864, 2073600, 240e6]];
 const yieldMacro = () => new Promise((r) => setTimeout(r, 0));
@@ -25,10 +25,7 @@ function loadVideoTemplate() {
 
 async function readMeta(input, vTrack, aTracks) {
   if (!(await vTrack.canDecode().catch(() => true))) throw new Error('Trình duyệt không giải mã được codec video này');
-  const [width, height, firstTs, codec, durMeta, stats, audioCodec] = await Promise.all([
-    vTrack.getDisplayWidth(), vTrack.getDisplayHeight(), vTrack.getFirstTimestamp().catch(() => 0), vTrack.getCodec().catch(() => null),
-    input.getDurationFromMetadata([vTrack], { skipLiveWait: true }).catch(() => null), vTrack.computePacketStats().catch(() => null), aTracks[0] ? aTracks[0].getCodec().catch(() => null) : null,
-  ]);
+  const [width, height, firstTs, codec, durMeta, stats, audioCodec] = await Promise.all([vTrack.getDisplayWidth(), vTrack.getDisplayHeight(), vTrack.getFirstTimestamp().catch(() => 0), vTrack.getCodec().catch(() => null), input.getDurationFromMetadata([vTrack], { skipLiveWait: true }).catch(() => null), vTrack.computePacketStats().catch(() => null), aTracks[0] ? aTracks[0].getCodec().catch(() => null) : null]);
   if (width % 2 || height % 2) throw new Error(`Kích thước ${width}×${height} lẻ, H.264 yêu cầu rộng và cao chẵn`);
   const duration = Number.isFinite(durMeta) && durMeta > 0 ? durMeta : await vTrack.computeDuration({ skipLiveWait: true }).catch(() => 0);
   const fps = Number.isFinite(stats?.averagePacketRate) && stats.averagePacketRate > 0 ? stats.averagePacketRate : 30;
@@ -84,13 +81,9 @@ async function prepareAudioTracks(aTracks, format, output, isCancelled, warnings
       });
       continue;
     }
-    const canDec = await track.canDecode().catch(() => false);
-    const ch = await track.getNumberOfChannels().catch(() => 2), sr = await track.getSampleRate().catch(() => 48000);
+    const canDec = await track.canDecode().catch(() => false), ch = await track.getNumberOfChannels().catch(() => 2), sr = await track.getSampleRate().catch(() => 48000);
     let outCodec = null;
-    if (canDec) {
-      if (await canEncodeAudio('aac', { numberOfChannels: ch, sampleRate: sr, bitrate: 128000 }).catch(() => false)) outCodec = 'aac';
-      else if (await canEncodeAudio('opus', { numberOfChannels: ch, sampleRate: sr, bitrate: 128000 }).catch(() => false)) outCodec = 'opus';
-    }
+    if (canDec) outCodec = (await canEncodeAudio('aac', { numberOfChannels: ch, sampleRate: sr, bitrate: 128000 }).catch(() => false)) ? 'aac' : (await canEncodeAudio('opus', { numberOfChannels: ch, sampleRate: sr, bitrate: 128000 }).catch(() => false)) ? 'opus' : null;
     if (canDec && outCodec) {
       const src = new AudioSampleSource({ codec: outCodec, bitrate: 128000 }); output.addAudioTrack(src);
       warnings.push(`Âm thanh ${codec || 'không rõ'} đã chuyển sang ${outCodec.toUpperCase()}`);
@@ -105,10 +98,13 @@ async function prepareAudioTracks(aTracks, format, output, isCancelled, warnings
 
 async function processVideo({ id, file, smooth = true }, job) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), isCancelled = () => job.cancelled;
+  const aliveTimer = setInterval(() => { if (!isCancelled()) self.postMessage({ id, type: 'alive' }); }, ALIVE_MS);
   let encoder = null, output = null, patcher = null, audioPromise = null, audioErr = null;
   try {
     const vTrack = await input.getPrimaryVideoTrack(); if (!vTrack) throw new Error('File không có luồng video hợp lệ');
     const aTracks = await input.getAudioTracks().catch(() => []), meta = await readMeta(input, vTrack, aTracks);
+    const srcDecCfg = await vTrack.getDecoderConfig().catch(() => null), scs = srcDecCfg?.colorSpace;
+    const hasColorTag = Boolean(scs && (scs.matrix || scs.primaries || scs.transfer));
     self.postMessage({ id, type: 'meta', meta }); if (isCancelled()) return self.postMessage({ id, type: 'cancelled' });
 
     const roi = getVideoRoiBounds(meta.width, meta.height), frames = roi ? await sampleRoiFrames(vTrack, meta, roi, isCancelled) : [];
@@ -126,14 +122,16 @@ async function processVideo({ id, file, smooth = true }, job) {
     await output.start();
     if (audioJobs.length) audioPromise = Promise.all(audioJobs.map((fn) => fn())).catch((e) => { audioErr ||= e; });
 
-    patcher = createFramePatcher({ width: w, height: h, logo, smooth });
+    patcher = createFramePatcher({ width: w, height: h, logo, smooth, hasColorTag });
     let encErr = null, muxChain = Promise.resolve(), wakeDeq = null;
     job.onCancel = () => { wakeDeq?.(); wakeDeq = null; };
     encoder = new VideoEncoder({
       output: (chunk, cMeta) => {
         if (isCancelled() || encErr) return;
         const pkt = EncodedPacket.fromEncodedChunk(chunk);
-        const m = cMeta?.decoderConfig && !patcher.fallbackReason && patcher.colorSpace ? { ...cMeta, decoderConfig: { ...cMeta.decoderConfig, colorSpace: patcher.colorSpace } } : cMeta;
+        const m = !cMeta?.decoderConfig ? cMeta : patcher.outputColorSpace
+          ? { ...cMeta, decoderConfig: { ...cMeta.decoderConfig, colorSpace: patcher.outputColorSpace } }
+          : { ...cMeta, decoderConfig: { ...cMeta.decoderConfig, description: stripAvcDescColor(cMeta.decoderConfig.description), colorSpace: EMPTY_COLOR_SPACE } };
         muxChain = muxChain.then(() => (isCancelled() ? undefined : vSource.add(pkt, m))).catch((e) => { encErr ||= e; });
       },
       error: (e) => { encErr ||= e; wakeDeq?.(); },
@@ -185,6 +183,7 @@ async function processVideo({ id, file, smooth = true }, job) {
   } catch (err) {
     self.postMessage(isCancelled() ? { id, type: 'cancelled' } : { id, type: 'error', error: String(err?.message || err) });
   } finally {
+    clearInterval(aliveTimer);
     if (encoder && encoder.state !== 'closed') try { encoder.close(); } catch { /* bỏ qua */ }
     if (output && output.state !== 'finalized' && output.state !== 'canceled') await output.cancel().catch(() => {});
     await audioPromise; patcher?.dispose(); input.dispose();

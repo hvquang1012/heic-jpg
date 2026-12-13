@@ -1,4 +1,4 @@
-// Điều phối giao diện xoá logo Gemini ✦ trên video Veo/Flow: watchdog 30s, render từng thẻ, tuân theo Tự chạy/Bắt đầu.
+// Điều phối giao diện xoá logo Gemini ✦ trên video Veo/Flow: hàng đợi this.queue, watchdog 30s + alive, render từng thẻ.
 import { baseName } from '../rename.js';
 import { updateStats, isAutoRun } from '../workspace.js';
 import { $, fmtSize, toast } from '../util.js';
@@ -16,7 +16,7 @@ const resetItem = (it, status = 'pending', error = '') => Object.assign(it, { st
 class VideoUnmarkController {
   constructor(ws, getOptions) {
     this.ws = ws; this.getOptions = getOptions;
-    this.items = []; this.cards = new Map(); this.nextId = 1; this.busy = false;
+    this.items = []; this.queue = []; this.cards = new Map(); this.nextId = 1; this.busy = false;
     this.worker = null; this.active = null; this.activeResolve = null; this.cancelTimer = null; this.watchdog = null;
     $('.dz-accept', ws.root).textContent = 'Hỗ trợ ảnh (PNG, JPG, WEBP, HEIC, DNG) & video Veo/Flow (MP4, MOV, WEBM) – tự xoá logo Gemini ✦ hoặc tô tay AI';
     this.list = Object.assign(document.createElement('div'), { className: 'video-list' });
@@ -35,42 +35,34 @@ class VideoUnmarkController {
   hasPending() { return this.items.some((x) => x.status === 'pending'); }
   touch(it) { it.rev = (it.rev || 0) + 1; }
 
+  enqueue(...items) {
+    let added = false;
+    for (const it of items) if (this.items.includes(it) && it.status === 'pending' && !this.queue.includes(it)) { this.queue.push(it); this.touch(it); added = true; }
+    if (added) this.render(); this.drain();
+  }
+
   add(entries) {
-    const ok = hasWebCodecs();
+    const ok = hasWebCodecs(), added = entries.map(({ file, dir }) => resetItem({ id: this.nextId++, rev: 1, file, dir, meta: null, url: null, pairs: [] }, ok ? 'pending' : 'error', ok ? '' : 'Cần Chrome/Edge hoặc Safari 17+'));
     if (!ok) toast('Cần Chrome/Edge hoặc Safari 17+');
-    for (const { file, dir } of entries) this.items.push(resetItem({ id: this.nextId++, rev: 1, file, dir, meta: null, url: null, pairs: [] }, ok ? 'pending' : 'error', ok ? '' : 'Cần Chrome/Edge hoặc Safari 17+'));
-    this.render();
-    if (ok && isAutoRun()) this.drain();
+    this.items.push(...added); this.render();
+    if (ok && isAutoRun()) this.enqueue(...added);
   }
 
-  revoke(it) {
-    if (it.url) { URL.revokeObjectURL(it.url); it.url = null; }
-    for (const p of it.pairs || []) { if (p.beforeUrl) URL.revokeObjectURL(p.beforeUrl); if (p.afterUrl) URL.revokeObjectURL(p.afterUrl); }
-    it.pairs = [];
-  }
-
-  remove(it) { if (it.status === 'working') return; this.revoke(it); this.items = this.items.filter((x) => x !== it); this.render(); }
-  clear() { if (this.busy) { toast('Đang xử lý video, bấm Huỷ trước khi xoá hết'); return false; } this.items.forEach((i) => this.revoke(i)); this.items = []; this.render(); return true; }
-  startOne(it) { if (it.status === 'pending' && hasWebCodecs()) this.drain(it); }
-
+  revoke(it) { if (it.url) { URL.revokeObjectURL(it.url); it.url = null; } for (const p of it.pairs || []) { if (p.beforeUrl) URL.revokeObjectURL(p.beforeUrl); if (p.afterUrl) URL.revokeObjectURL(p.afterUrl); } it.pairs = []; }
+  remove(it) { if (it.status === 'working') return; this.queue = this.queue.filter((x) => x !== it); this.revoke(it); this.items = this.items.filter((x) => x !== it); this.render(); }
+  clear() { if (this.busy) { toast('Đang xử lý video, bấm Huỷ trước khi xoá hết'); return false; } this.queue = []; this.items.forEach((i) => this.revoke(i)); this.items = []; this.render(); return true; }
+  startOne(it) { if (it.status === 'pending' && hasWebCodecs()) this.enqueue(it); }
   // Luôn render lại từ file gốc (it.file), tuyệt đối không ghi đè hay xử lý chồng bản -clean
-  rerun(it) {
-    if (it.status === 'working') return;
-    if (!hasWebCodecs()) return toast('Cần Chrome/Edge hoặc Safari 17+');
-    this.revoke(it); resetItem(it); this.touch(it); this.render(); this.drain(it);
-  }
+  rerun(it) { if (it.status === 'working') return; if (!hasWebCodecs()) return toast('Cần Chrome/Edge hoặc Safari 17+'); this.revoke(it); resetItem(it); this.enqueue(it); }
 
   run({ onlyPending = false } = {}) {
     if (!hasWebCodecs()) return this.items.length ? toast('Cần Chrome/Edge hoặc Safari 17+') : undefined;
-    if (!onlyPending && !this.hasPending()) {
-      for (const it of this.items) if (it.status !== 'working') { this.revoke(it); resetItem(it); this.touch(it); }
-      this.render();
-    }
-    this.drain();
+    if (!onlyPending && !this.hasPending()) for (const it of this.items) if (it.status !== 'working') { this.revoke(it); resetItem(it); this.touch(it); }
+    this.enqueue(...this.items.filter((x) => x.status === 'pending'));
   }
 
   cancel(it) {
-    if (it.status === 'pending') { it.status = 'cancelled'; this.touch(it); this.render(); return; }
+    if (it.status === 'pending') { this.queue = this.queue.filter((x) => x !== it); it.status = 'cancelled'; this.touch(it); this.render(); return; }
     if (it.status !== 'working' || this.active !== it || it.cancelling) return;
     it.cancelling = true; this.updateProgressDom(it);
     this.worker?.postMessage({ type: 'cancel', id: it.id });
@@ -80,11 +72,7 @@ class VideoUnmarkController {
 
   armWatchdog(it) {
     clearTimeout(this.watchdog);
-    this.watchdog = setTimeout(() => {
-      if (this.active !== it) return;
-      this.worker?.terminate(); this.worker = null;
-      this.finishActive({ type: 'error', error: 'Quá 30 giây không phản hồi, đã dừng Worker' });
-    }, WATCHDOG_MS);
+    this.watchdog = setTimeout(() => { if (this.active !== it) return; this.worker?.terminate(); this.worker = null; this.finishActive({ type: 'error', error: 'Quá 30 giây không phản hồi, đã dừng Worker' }); }, WATCHDOG_MS);
   }
 
   ensureWorker() {
@@ -95,26 +83,20 @@ class VideoUnmarkController {
     return (this.worker = w);
   }
 
-  finishActive(msg) {
-    clearTimeout(this.cancelTimer); clearTimeout(this.watchdog); this.cancelTimer = this.watchdog = null;
-    const resolve = this.activeResolve; this.active = null; this.activeResolve = null; resolve?.(msg);
-  }
+  finishActive(msg) { clearTimeout(this.cancelTimer); clearTimeout(this.watchdog); this.cancelTimer = this.watchdog = null; const resolve = this.activeResolve; this.active = null; this.activeResolve = null; resolve?.(msg); }
 
   onMsg(d) {
-    const it = this.active;
-    if (!it || (d.id && d.id !== it.id)) return;
-    this.armWatchdog(it);
+    const it = this.active; if (!it || (d.id && d.id !== it.id)) return;
+    this.armWatchdog(it); if (d.type === 'alive') return;
     if (d.type === 'meta') { it.meta = d.meta; it.total = d.meta.frameCount || 0; this.touch(it); this.render(); return; }
     if (d.type === 'progress') { it.done = d.done; it.total = d.total; it.etaSec = d.etaSec; this.updateProgressDom(it); return; }
     this.finishActive(d);
   }
 
-  async drain(firstItem = null) {
-    if (this.busy) return;
-    this.busy = true;
-    try {
-      for (let it = firstItem?.status === 'pending' ? firstItem : this.items.find((x) => x.status === 'pending'); it; it = firstItem ? null : this.items.find((x) => x.status === 'pending')) await this.processOne(it);
-    } finally { this.busy = false; this.ws.syncToolbar?.(); }
+  async drain() {
+    if (this.busy) return; this.busy = true;
+    try { while (this.queue.length) { const it = this.queue.shift(); if (this.items.includes(it) && it.status === 'pending') await this.processOne(it); } }
+    finally { this.busy = false; this.ws.syncToolbar?.(); }
   }
 
   async processOne(it) {
@@ -144,7 +126,6 @@ class VideoUnmarkController {
     if (btn) btn.disabled = Boolean(it.cancelling);
   }
 
-  // Chỉ cập nhật thẻ có rev thay đổi để không dựng lại <video> của các thẻ đã xong
   render() {
     const alive = new Set(this.items.map((x) => x.id));
     for (const [id, el] of this.cards) if (!alive.has(id)) { el.remove(); this.cards.delete(id); }
@@ -159,15 +140,15 @@ class VideoUnmarkController {
   }
 
   renderCard(it) {
-    const card = Object.assign(document.createElement('article'), { className: `video-card ${it.status}` }), outName = outNameOf(it.file), m = it.meta;
+    const card = Object.assign(document.createElement('article'), { className: `video-card ${it.status}` }), outName = outNameOf(it.file), m = it.meta, queued = this.queue.includes(it);
     card.dataset.vid = it.id;
     card.innerHTML = '<div class="video-head"><div class="video-meta"><div class="name"></div><div class="sub-line"></div></div><div class="status"></div><div class="row-actions"></div></div>';
     $('.name', card).textContent = (it.dir ? `${it.dir}/` : '') + it.file.name;
-    $('.status', card).textContent = BADGE[it.status] || '';
+    $('.status', card).textContent = queued ? 'Chờ tới lượt…' : (BADGE[it.status] || '');
     $('.sub-line', card).textContent = [m ? `${m.width}×${m.height}` : '', m?.duration ? fmtSec(m.duration) : '', m?.fps ? `${Math.round(m.fps)} fps` : '', it.out ? `${fmtSize(it.file.size)} → ${fmtSize(it.out.size)}` : fmtSize(it.file.size), it.info ? `${it.info.profile} ${it.info.size}px · NCC ${it.info.score.toFixed(2)}` : '', it.error || ''].filter(Boolean).join(' · ');
 
     const actions = $('.row-actions', card);
-    if (it.status === 'working') {
+    if (it.status === 'working' || queued) {
       const b = Object.assign(document.createElement('button'), { type: 'button', className: 'btn small ghost', textContent: 'Huỷ', disabled: Boolean(it.cancelling) });
       b.dataset.vact = 'cancel'; actions.appendChild(b);
     } else {
