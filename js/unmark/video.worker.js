@@ -1,13 +1,14 @@
-// Web Worker xoá logo Gemini ✦ trên video Veo/Flow: demux/mux mediabunny + WebCodecs + reverse alpha.
+// Web Worker xoá logo Gemini ✦ trên video Veo/Flow: demux/mux mediabunny + WebCodecs + vá trực tiếp YUV.
 import {
-  ALL_FORMATS, BlobSource, BufferTarget, EncodedAudioPacketSource, EncodedPacket,
-  EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output, VideoSampleSink,
+  ALL_FORMATS, AudioSampleSink, AudioSampleSource, BlobSource, BufferTarget, EncodedAudioPacketSource,
+  EncodedPacket, EncodedPacketSink, EncodedVideoPacketSource, Input, Mp4OutputFormat, Output, VideoSampleSink, canEncodeAudio,
 } from '../../vendor/mediabunny/mediabunny.min.mjs';
-import { applyRemoval } from './gemini.js';
 import { VIDEO_ALPHA_FILE, VIDEO_ALPHA_SIZE, getVideoRoiBounds, detectLogoAcrossFrames } from './video-catalog.js';
+import { createFramePatcher } from './video-patch.js';
 
-const PATCH_PAD = 32, BATCH_SIZE = 32, MAX_QUEUE = 8, PROG_EVERY = 10, KEYFRAME_SEC = 2;
-const BT709 = { primaries: 'bt709', transfer: 'bt709', matrix: 'bt709', fullRange: false };
+const BATCH_SIZE = 32, MAX_QUEUE = 8, PROG_EVERY = 10, KEYFRAME_SEC = 2;
+const SAFE_MP4_AUDIO = new Set(['aac', 'mp3', 'opus', 'flac', 'ac3', 'eac3', 'pcm-s16', 'pcm-s16be', 'pcm-s24', 'pcm-s24be', 'pcm-f32']);
+const AVC_LEVELS = [['1f', 3600, 108000, 14e6], ['20', 5120, 216000, 20e6], ['28', 8192, 245760, 20e6], ['29', 8192, 245760, 50e6], ['2a', 8704, 522240, 50e6], ['32', 22080, 589824, 135e6], ['33', 36864, 983040, 240e6], ['34', 36864, 2073600, 240e6]];
 const yieldMacro = () => new Promise((r) => setTimeout(r, 0));
 let tplPromise = null, activeJob = null;
 
@@ -22,22 +23,17 @@ function loadVideoTemplate() {
   })().catch((e) => { tplPromise = null; throw e; }));
 }
 
-async function readMeta(input, vTrack, aTrack) {
+async function readMeta(input, vTrack, aTracks) {
   if (!(await vTrack.canDecode().catch(() => true))) throw new Error('Trình duyệt không giải mã được codec video này');
   const [width, height, firstTs, codec, durMeta, stats, audioCodec] = await Promise.all([
-    vTrack.getDisplayWidth(), vTrack.getDisplayHeight(),
-    vTrack.getFirstTimestamp().catch(() => 0), vTrack.getCodec().catch(() => null),
-    input.getDurationFromMetadata([vTrack], { skipLiveWait: true }).catch(() => null),
-    vTrack.computePacketStats().catch(() => null), aTrack ? aTrack.getCodec().catch(() => null) : null,
+    vTrack.getDisplayWidth(), vTrack.getDisplayHeight(), vTrack.getFirstTimestamp().catch(() => 0), vTrack.getCodec().catch(() => null),
+    input.getDurationFromMetadata([vTrack], { skipLiveWait: true }).catch(() => null), vTrack.computePacketStats().catch(() => null), aTracks[0] ? aTracks[0].getCodec().catch(() => null) : null,
   ]);
   if (width % 2 || height % 2) throw new Error(`Kích thước ${width}×${height} lẻ, H.264 yêu cầu rộng và cao chẵn`);
   const duration = Number.isFinite(durMeta) && durMeta > 0 ? durMeta : await vTrack.computeDuration({ skipLiveWait: true }).catch(() => 0);
   const fps = Number.isFinite(stats?.averagePacketRate) && stats.averagePacketRate > 0 ? stats.averagePacketRate : 30;
   const frameCount = stats?.packetCount > 0 ? stats.packetCount : Math.max(1, Math.round(duration * fps));
-  return {
-    width, height, firstTimestamp: Number.isFinite(firstTs) ? firstTs : 0, duration: Number.isFinite(duration) ? duration : 0,
-    fps, frameCount, codec, bitrate: Number.isFinite(stats?.averageBitrate) ? stats.averageBitrate : 0, hasAudio: Boolean(aTrack), audioCodec,
-  };
+  return { width, height, firstTimestamp: Number.isFinite(firstTs) ? firstTs : 0, duration: Number.isFinite(duration) ? duration : 0, fps, frameCount, codec, bitrate: Number.isFinite(stats?.averageBitrate) ? stats.averageBitrate : 0, hasAudio: aTracks.length > 0, audioCodec, audioTrackCount: aTracks.length };
 }
 
 async function sampleRoiFrames(vTrack, meta, roi, isCancelled) {
@@ -52,10 +48,7 @@ async function sampleRoiFrames(vTrack, meta, roi, isCancelled) {
       try {
         roiCtx.clearRect(0, 0, roi.w, roi.h); sample.draw(roiCtx, roi.x, roi.y, roi.w, roi.h, 0, 0, roi.w, roi.h);
         const { data } = roiCtx.getImageData(0, 0, roi.w, roi.h), luma = new Float32Array(roi.w * roi.h), minC = new Float32Array(roi.w * roi.h);
-        for (let i = 0, p = 0; p < luma.length; i += 4, p++) {
-          luma[p] = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255;
-          minC[p] = Math.min(data[i], data[i + 1], data[i + 2]) / 255;
-        }
+        for (let i = 0, p = 0; p < luma.length; i += 4, p++) { luma[p] = (0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]) / 255; minC[p] = Math.min(data[i], data[i + 1], data[i + 2]) / 255; }
         frames.push({ luma, minC });
       } finally { sample.close(); }
       await yieldMacro();
@@ -64,10 +57,12 @@ async function sampleRoiFrames(vTrack, meta, roi, isCancelled) {
   return frames;
 }
 
+// Chọn profile + level H.264 theo cả macroblock khung lẫn tốc độ MB/s (có fps)
 async function pickAvcConfig(width, height, fps, bitrate) {
-  const mbs = Math.ceil(width / 16) * Math.ceil(height / 16), allLv = ['1f', '28', '29', '2a', '32', '33'];
-  const minIdx = mbs <= 3600 && bitrate <= 14e6 ? 0 : mbs <= 8192 && bitrate <= 20e6 ? 1 : mbs <= 8704 && bitrate <= 50e6 ? 3 : mbs <= 22080 ? 4 : 5;
-  for (const hw of ['no-preference', 'prefer-software']) for (const prof of ['6400', '4d00', '4200', '42e0']) for (const lv of allLv.slice(minIdx)) {
+  const mbs = Math.ceil(width / 16) * Math.ceil(height / 16), mbps = mbs * Math.max(1, fps);
+  let minIdx = AVC_LEVELS.findIndex(([, fs, ps, br]) => mbs <= fs && mbps <= ps && bitrate <= br);
+  if (minIdx < 0) minIdx = AVC_LEVELS.length - 1;
+  for (const hw of ['no-preference', 'prefer-software']) for (const prof of ['6400', '4d00', '4200', '42e0']) for (const [lv] of AVC_LEVELS.slice(minIdx)) {
     const cfg = { codec: `avc1.${prof}${lv}`, width, height, bitrate, framerate: fps, latencyMode: 'quality', hardwareAcceleration: hw, avc: { format: 'avc' } };
     const sup = await VideoEncoder.isConfigSupported(cfg).catch(() => null);
     if (sup?.supported) return sup.config ? { ...cfg, ...sup.config, avc: { format: 'avc' } } : cfg;
@@ -75,93 +70,98 @@ async function pickAvcConfig(width, height, fps, bitrate) {
   throw new Error(`Trình duyệt không hỗ trợ mã hoá video H.264 (AVC) ở độ phân giải ${width}×${height}`);
 }
 
-async function zoomPatch3x(img, srcCtx, dstCtx, dstCv) {
-  srcCtx.putImageData(img, 0, 0); dstCtx.imageSmoothingEnabled = false;
-  dstCtx.drawImage(srcCtx.canvas, 0, 0, dstCv.width, dstCv.height);
-  return dstCv.convertToBlob({ type: 'image/png' });
-}
-
-async function copyAudioTrack(aTrack, aSource, isCancelled) {
-  const decoderConfig = await aTrack.getDecoderConfig().catch(() => null); let first = true;
-  try {
-    for await (const pkt of new EncodedPacketSink(aTrack).packets()) {
-      if (isCancelled()) return;
-      await aSource.add(pkt, first && decoderConfig ? { decoderConfig } : undefined); first = false;
+async function prepareAudioTracks(aTracks, format, output, isCancelled, warnings) {
+  const jobs = [], supported = format.getSupportedAudioCodecs();
+  for (const track of aTracks) {
+    const codec = await track.getCodec().catch(() => null);
+    if (codec && SAFE_MP4_AUDIO.has(codec) && supported.includes(codec)) {
+      const src = new EncodedAudioPacketSource(codec); output.addAudioTrack(src);
+      jobs.push(async () => {
+        const decoderConfig = await track.getDecoderConfig().catch(() => null); let first = true;
+        try {
+          for await (const pkt of new EncodedPacketSink(track).packets()) { if (isCancelled()) return; await src.add(pkt, first && decoderConfig ? { decoderConfig } : undefined); first = false; }
+        } finally { if (!isCancelled()) src.close(); }
+      });
+      continue;
     }
-  } finally { if (!isCancelled()) aSource.close(); }
+    const canDec = await track.canDecode().catch(() => false);
+    const ch = await track.getNumberOfChannels().catch(() => 2), sr = await track.getSampleRate().catch(() => 48000);
+    let outCodec = null;
+    if (canDec) {
+      if (await canEncodeAudio('aac', { numberOfChannels: ch, sampleRate: sr, bitrate: 128000 }).catch(() => false)) outCodec = 'aac';
+      else if (await canEncodeAudio('opus', { numberOfChannels: ch, sampleRate: sr, bitrate: 128000 }).catch(() => false)) outCodec = 'opus';
+    }
+    if (canDec && outCodec) {
+      const src = new AudioSampleSource({ codec: outCodec, bitrate: 128000 }); output.addAudioTrack(src);
+      warnings.push(`Âm thanh ${codec || 'không rõ'} đã chuyển sang ${outCodec.toUpperCase()}`);
+      jobs.push(async () => {
+        try { for await (const s of new AudioSampleSink(track).samples()) { try { if (isCancelled()) break; await src.add(s); } finally { s.close(); } } }
+        finally { if (!isCancelled()) src.close(); }
+      });
+    } else warnings.push(`Mất âm thanh: ${codec || 'không rõ'}`);
+  }
+  return jobs;
 }
 
 async function processVideo({ id, file, smooth = true }, job) {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS }), isCancelled = () => job.cancelled;
-  let encoder = null, output = null, frameCv = null, zoomSrc = null, zoomDst = null, audioPromise = null;
+  let encoder = null, output = null, patcher = null, audioPromise = null, audioErr = null;
   try {
     const vTrack = await input.getPrimaryVideoTrack(); if (!vTrack) throw new Error('File không có luồng video hợp lệ');
-    const aTrack = await input.getPrimaryAudioTrack().catch(() => null), meta = await readMeta(input, vTrack, aTrack);
+    const aTracks = await input.getAudioTracks().catch(() => []), meta = await readMeta(input, vTrack, aTracks);
     self.postMessage({ id, type: 'meta', meta }); if (isCancelled()) return self.postMessage({ id, type: 'cancelled' });
 
-    const roi = getVideoRoiBounds(meta.width, meta.height);
-    const frames = roi ? await sampleRoiFrames(vTrack, meta, roi, isCancelled) : [];
+    const roi = getVideoRoiBounds(meta.width, meta.height), frames = roi ? await sampleRoiFrames(vTrack, meta, roi, isCancelled) : [];
     if (isCancelled()) return self.postMessage({ id, type: 'cancelled' });
     const logo = roi ? detectLogoAcrossFrames(frames, roi, meta.width, meta.height, await loadVideoTemplate()) : { detected: false, score: 0 };
     if (!logo.detected) return self.postMessage({ id, type: 'not-found', detected: false, score: logo.score, meta, error: 'Không thấy logo Gemini' });
 
-    const { width: w, height: h, fps, firstTimestamp, duration } = meta;
-    const px0 = Math.max(0, logo.x - PATCH_PAD), py0 = Math.max(0, logo.y - PATCH_PAD);
-    const patch = { x: px0, y: py0, w: Math.min(w, logo.x + logo.size + PATCH_PAD) - px0, h: Math.min(h, logo.y + logo.size + PATCH_PAD) - py0 };
-    const minBr = Math.max(6_000_000, Math.round(12_000_000 * ((w * h) / (1920 * 1080))));
+    const { width: w, height: h, fps, firstTimestamp, duration } = meta, warnings = [];
+    const minBr = Math.max(10_000_000, Math.round(12_000_000 * ((w * h) / (1920 * 1080))));
     const encCfg = await pickAvcConfig(w, h, fps, Math.round(Math.max(minBr, (meta.bitrate || 0) * 1.05)));
 
     const format = new Mp4OutputFormat(), target = new BufferTarget(); output = new Output({ format, target });
     const vSource = new EncodedVideoPacketSource('avc'); output.addVideoTrack(vSource);
-    const canCopyAudio = Boolean(aTrack && meta.audioCodec && format.getSupportedAudioCodecs().includes(meta.audioCodec));
-    const aSource = canCopyAudio ? new EncodedAudioPacketSource(meta.audioCodec) : null;
-    if (aSource) output.addAudioTrack(aSource);
-    await output.start(); if (aSource) audioPromise = copyAudioTrack(aTrack, aSource, isCancelled);
+    const audioJobs = await prepareAudioTracks(aTracks, format, output, isCancelled, warnings);
+    await output.start();
+    if (audioJobs.length) audioPromise = Promise.all(audioJobs.map((fn) => fn())).catch((e) => { audioErr ||= e; });
 
+    patcher = createFramePatcher({ width: w, height: h, logo, smooth });
     let encErr = null, muxChain = Promise.resolve(), wakeDeq = null;
     job.onCancel = () => { wakeDeq?.(); wakeDeq = null; };
     encoder = new VideoEncoder({
       output: (chunk, cMeta) => {
         if (isCancelled() || encErr) return;
         const pkt = EncodedPacket.fromEncodedChunk(chunk);
-        const m = cMeta?.decoderConfig ? { ...cMeta, decoderConfig: { colorSpace: BT709, ...cMeta.decoderConfig } } : cMeta;
+        const m = cMeta?.decoderConfig && !patcher.fallbackReason && patcher.colorSpace ? { ...cMeta, decoderConfig: { ...cMeta.decoderConfig, colorSpace: patcher.colorSpace } } : cMeta;
         muxChain = muxChain.then(() => (isCancelled() ? undefined : vSource.add(pkt, m))).catch((e) => { encErr ||= e; });
       },
       error: (e) => { encErr ||= e; wakeDeq?.(); },
     });
     encoder.configure(encCfg);
 
-    frameCv = new OffscreenCanvas(w, h); const frameCtx = frameCv.getContext('2d', { willReadFrequently: true });
-    zoomSrc = new OffscreenCanvas(patch.w, patch.h); const zSrcCtx = zoomSrc.getContext('2d');
-    zoomDst = new OffscreenCanvas(patch.w * 3, patch.h * 3); const zDstCtx = zoomDst.getContext('2d');
     const shotCount = Math.min(8, Math.max(1, meta.frameCount));
     const shotTargets = Array.from({ length: shotCount }, (_, i) => firstTimestamp + duration * ((i + 0.5) / shotCount));
     const pairs = [], tStart = performance.now(); let done = 0, nextShot = 0, lastKeyTs = -Infinity;
 
     for await (const sample of new VideoSampleSink(vTrack).samples()) {
       if (isCancelled() || encErr) { sample.close(); break; }
-      let ts = 0, usTs = 0, usDur = Math.round(1e6 / fps);
+      let res = null, ts = 0;
       try {
-        ts = sample.timestamp; usTs = sample.microsecondTimestamp; usDur = sample.microsecondDuration > 0 ? sample.microsecondDuration : usDur;
-        sample.draw(frameCtx, 0, 0, w, h);
-        const img = frameCtx.getImageData(patch.x, patch.y, patch.w, patch.h);
+        ts = sample.timestamp;
+        const usTs = sample.microsecondTimestamp, usDur = sample.microsecondDuration > 0 ? sample.microsecondDuration : Math.round(1e6 / fps);
         const hitTime = duration > 0 ? ts >= shotTargets[nextShot] : done >= Math.floor(((nextShot + 0.5) / shotCount) * meta.frameCount);
         const takeShot = nextShot < shotCount && (hitTime || done + (shotCount - nextShot) >= meta.frameCount);
-        const beforeP = takeShot ? zoomPatch3x(img, zSrcCtx, zDstCtx, zoomDst) : null;
-        // TODO(Bước 3b): tinh chỉnh α từng khung (0.9..1.1×, kẹp ±0.05) chống nhấp nháy
-        applyRemoval(img.data, patch.w, patch.h, logo.x - patch.x, logo.y - patch.y, logo.size, logo.alpha, logo.gain, smooth);
-        // TODO(Bước 3b): đo residual viền và chạy LaMa WebGPU theo lô ô vá khi còn viền
-        if (takeShot) { pairs.push({ time: Math.max(0, ts - firstTimestamp), before: await beforeP, after: await zoomPatch3x(img, zSrcCtx, zDstCtx, zoomDst) }); nextShot++; }
-        frameCtx.putImageData(img, patch.x, patch.y);
+        res = await patcher.process(sample, { takeShot, usTs, usDur });
+        if (takeShot && res.before && res.after) { pairs.push({ time: Math.max(0, ts - firstTimestamp), before: res.before, after: res.after }); nextShot++; }
       } finally { sample.close(); }
 
-      const outFrame = new VideoFrame(frameCv, { timestamp: usTs, duration: usDur });
       const keyFrame = done === 0 || ts - lastKeyTs >= KEYFRAME_SEC - 1e-4; if (keyFrame) lastKeyTs = ts;
-      try { encoder.encode(outFrame, { keyFrame }); } finally { outFrame.close(); }
+      try { encoder.encode(res.outFrame, { keyFrame }); } finally { res.outFrame.close(); }
       done++;
 
       while (!isCancelled() && !encErr && encoder.state === 'configured' && encoder.encodeQueueSize >= MAX_QUEUE) {
-        await new Promise((res) => { wakeDeq = res; encoder.addEventListener('dequeue', res, { once: true }); }); wakeDeq = null;
+        await new Promise((r) => { wakeDeq = r; encoder.addEventListener('dequeue', r, { once: true }); }); wakeDeq = null;
       }
       if (done === 1 || done % PROG_EVERY === 0) {
         const total = Math.max(done, meta.frameCount), elapsed = (performance.now() - tStart) / 1000;
@@ -175,17 +175,19 @@ async function processVideo({ id, file, smooth = true }, job) {
     if (encErr) throw encErr;
     await encoder.flush(); encoder.close(); encoder = null;
     await muxChain; if (encErr) throw encErr;
-    vSource.close(); if (audioPromise) await audioPromise;
+    vSource.close();
+    if (audioPromise) { await audioPromise; if (audioErr && !isCancelled()) throw audioErr; }
     if (isCancelled()) return self.postMessage({ id, type: 'cancelled' });
     await output.finalize();
-    self.postMessage({ id, type: 'done', blob: new Blob([target.buffer], { type: 'video/mp4' }), info: { pos: { x: logo.x, y: logo.y }, size: logo.size, score: logo.score, gain: logo.gain, profile: logo.profile }, meta: { ...meta, frameCount: done, hasAudio: canCopyAudio }, pairs });
+    if (patcher.isHdr) warnings.push('Cảnh báo HDR (PQ/HLG): xuất H.264 8-bit có thể giảm dải sáng');
+    if (patcher.fallbackReason) warnings.push(`Định dạng ${patcher.fallbackReason}: dùng fallback Canvas RGB`);
+    self.postMessage({ id, type: 'done', blob: new Blob([target.buffer], { type: 'video/mp4' }), warnings, info: { pos: { x: logo.x, y: logo.y }, size: logo.size, score: logo.score, gain: logo.gain, profile: logo.profile }, meta: { ...meta, frameCount: done, hasAudio: audioJobs.length > 0, colorSpace: patcher.colorSpace }, pairs });
   } catch (err) {
     self.postMessage(isCancelled() ? { id, type: 'cancelled' } : { id, type: 'error', error: String(err?.message || err) });
   } finally {
     if (encoder && encoder.state !== 'closed') try { encoder.close(); } catch { /* bỏ qua */ }
     if (output && output.state !== 'finalized' && output.state !== 'canceled') await output.cancel().catch(() => {});
-    await audioPromise?.catch(() => {}); input.dispose();
-    [frameCv, zoomSrc, zoomDst].forEach((c) => { if (c) c.width = c.height = 0; });
+    await audioPromise; patcher?.dispose(); input.dispose();
   }
 }
 

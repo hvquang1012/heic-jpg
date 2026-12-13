@@ -95,9 +95,9 @@ export function detectLogoAcrossFrames(frames, roi, w, h, baseTpl) {
     const ry = rys.length ? Math.round(median(rys)) : cand.y - roi.y;
     if (!best || medRank > best.medRank) best = { cand, alpha, medScore, medRank, rx, ry, perFrame };
   }
-  let { rx, ry, alpha, medScore } = best, size = best.cand.size;
-  const gradHits = [], valid = best.perFrame.filter((x) => x.score >= 0.25).length;
-  for (let i = 0; i < frames.length; i++) if (best.perFrame[i].score >= 0.25) {
+  let { rx, ry, alpha, medScore, perFrame } = best, size = best.cand.size;
+  const gradHits = [], valid = perFrame.filter((x) => x.score >= 0.25).length;
+  for (let i = 0; i < frames.length; i++) if (perFrame[i].score >= 0.25) {
     const gHit = scanSizeByGrad(frames[i].luma, roi.w, roi.h, rx, ry, size, baseTpl, VIDEO_ALPHA_KEY);
     if (gHit) gradHits.push(gHit);
   }
@@ -106,8 +106,9 @@ export function detectLogoAcrossFrames(frames, roi, w, h, baseTpl) {
     const nx = Math.round(median(gradHits.map((g) => g.rx))), ny = Math.round(median(gradHits.map((g) => g.ry)));
     if (ns !== size && nx >= 0 && ny >= 0 && nx + ns <= roi.w && ny + ns <= roi.h) {
       const cand2 = { ...best.cand, size: ns, x: roi.x + nx, y: roi.y + ny }, a2 = getVideoAlpha(baseTpl, ns);
-      const s2 = median(frames.map((f) => matchCandidate(f.luma, f.minC, roi.w, roi.h, roi.x, roi.y, cand2, a2).score));
-      if (s2 >= medScore - 0.02) { size = ns; rx = nx; ry = ny; alpha = a2; medScore = s2; }
+      const pf2 = frames.map((f) => matchCandidate(f.luma, f.minC, roi.w, roi.h, roi.x, roi.y, cand2, a2));
+      const s2 = median(pf2.map((h) => h.score));
+      if (s2 >= medScore - 0.02) { size = ns; rx = nx; ry = ny; alpha = a2; medScore = s2; perFrame = pf2; }
     }
   }
   if (medScore < NCC_THRESHOLD) {
@@ -116,7 +117,7 @@ export function detectLogoAcrossFrames(frames, roi, w, h, baseTpl) {
   }
   const gains = [];
   for (let i = 0; i < frames.length; i++) {
-    if (best.perFrame[i].score >= NCC_THRESHOLD * 0.8) gains.push(bestGain(frames[i].luma, roi.w, rx, ry, size, alpha));
+    if (perFrame[i].score >= NCC_THRESHOLD * 0.8) gains.push(bestGain(frames[i].luma, roi.w, rx, ry, size, alpha));
   }
   return { detected: true, x: roi.x + rx, y: roi.y + ry, size, score: medScore, gain: gains.length ? median(gains) : 1, profile: best.cand.profile, alpha };
 }
