@@ -1,6 +1,6 @@
-# MD Studio – chuyển HEIC, DNG & nén ảnh
+# MD Studio – chuyển HEIC, DNG, nén ảnh & xoá logo ảnh/video
 
-Web tool chạy **100% trên máy bạn**: ảnh không bị tải lên đâu cả, dùng được **không cần Internet**.
+Web tool chạy **100% trên máy bạn**: ảnh & video không bị tải lên đâu cả, dùng được **không cần Internet**.
 
 ## Cách mở
 
@@ -8,7 +8,7 @@ Web tool chạy **100% trên máy bạn**: ảnh không bị tải lên đâu c�
 
 👉 **https://app.noithatminhduc.com**
 
-Ảnh vẫn được xử lý ngay trên máy bạn, không tải lên server nào. Trong Safari có thể chọn *File → Add to Dock* để mở như một app.
+Ảnh và video vẫn được xử lý ngay trên máy bạn, không tải lên server nào. Trong Safari có thể chọn *File → Add to Dock* để mở như một app.
 
 Bật link (chỉ làm 1 lần): repo trên GitHub → **Settings → Pages** → *Source*: **Deploy from a branch** → chọn nhánh **main**, thư mục **/ (root)** → **Save**. Đợi 1–2 phút là link chạy.
 Lưu ý: repo **private** cần gói GitHub Pro mới bật được Pages; nếu không, để repo public (code tool không chứa thông tin cá nhân).
@@ -69,7 +69,7 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
 - Nút **So sánh**: kéo thanh trượt để xem ảnh gốc và ảnh nén cạnh nhau.
 - Nếu bản nén không nhỏ hơn thì giữ nguyên file gốc.
 
-### Tab “Xoá logo” (Gemini ✦ tự động & Tô tay AI)
+### Tab “Xoá logo” (Ảnh & Video Veo/Flow – Gemini ✦ tự động & Tô tay AI)
 - **Tự động (Gemini ✦ – mặc định)**: tự nhận diện và xoá logo spark ✦ góc phải dưới trên ảnh Gemini (cả bản **V2 / 3.5+** lẫn bản **V1 cũ**) bằng *reverse alpha blending* (khôi phục điểm ảnh gốc, không cần tô tay). Dùng điểm tương quan **NCC** (ngưỡng 0.35) để tự bỏ qua ảnh không phải Gemini (ảnh iPhone, JPG thường không bị thay đổi); có chọn tay phiên bản V2/V1, nút **Ép xoá** và tuỳ chọn **Làm mịn viền** (mặc định bật).
 - **Khớp tinh & vá viền sót (ảnh đã resize/nén lại)**: tự khớp tinh kích thước (`s−3…s+3`) và lệch nửa pixel (`±0.5 px`) theo tương quan cạnh `|∇α|` của logo, tự hạ `gain` nếu ruột sao bị xoá quá tối. Khi đã có model LaMa (local hoặc Cache Storage, không tự tải khi chạy loạt) và bật **Vá viền sót bằng AI**, công cụ tự vá **dải cạnh** (`0.01 < α < 0.35`, nới 3 px, mờ mép 1 px – giữ nguyên phần ruột đã khôi phục bằng reverse alpha, nhãn *Đã xoá + vá AI*); nếu chưa có model mà phát hiện còn viền thì giữ nguyên ảnh reverse alpha (không làm nhoè) và hiện nút **Còn viền? Vá bằng AI** mở editor với mask dải cạnh tô sẵn.
 - **So sánh & giữ pixel gốc**: xuất **PNG** (mặc định) giữ nguyên 100% pixel ngoài vùng logo; **JPG 95** (MozJPEG) / **WEBP** (libwebp) sẽ nén lại cả ảnh. Hộp thoại **So sánh** có nút **Phóng góc logo** (zoom 300% vào vị trí logo) để kiểm tra viền. Luôn bấm **So sánh** kiểm tra kết quả trước khi dùng.
@@ -80,8 +80,8 @@ Lần đầu mở trang sẽ **tự tải lại 1 lần**: `coi-serviceworker.js
   mkdir -p vendor/models
   curl -L -o vendor/models/lama_int4_int8_r4.onnx https://huggingface.co/othytenk/lama-int4-int8/resolve/main/lama_int4_int8_r4.onnx
   ```
-- **Video Veo / Flow (`.mp4`, `.mov`, `.webm` – reverse alpha bằng WebCodecs + mediabunny)**: kéo thả hoặc chọn video ngay trong tab **Xoá logo**. Tự nhận diện vị trí & kích thước logo Gemini ✦ cố định cho cả clip bằng trung vị NCC qua 12 khung rải đều (bỏ 0.5 s đầu) + quét cỡ 0.8–1.25× theo gradient-NCC; chỉ reverse alpha đúng ô vá (bbox logo + 32 px), ngoài ô vá giữ nguyên pixel decode; mã hoá H.264 (AVC, bitrate ≥ bản gốc, tối thiểu 12 Mbps cho 1080p, keyframe mỗi 2 s) và copy nguyên gói âm thanh (không decode/encode lại). Xử lý streaming theo lô (~32 khung) trong Web Worker có thanh tiến độ `khung x/y – còn ~N s` và nút **Huỷ** tức thì. Xong hiện thẻ `<video>` xem trước bản sạch, **contact sheet 8 mốc trước/sau zoom 3×** góc logo và nút tải `name-clean.mp4` (luôn render lại từ file gốc, không ghi đè). Yêu cầu Chrome/Edge hoặc Safari 17+ có WebCodecs.
-- Xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)** với hậu tố `-clean`.
+- **Video Veo / Flow (`.mp4`, `.mov`, `.webm` – reverse alpha trên YUV bằng WebCodecs + mediabunny)**: kéo thả hoặc chọn video (hoặc cả thư mục) ngay trong tab **Xoá logo**; tuân theo công tắc **⚡ Tự chạy** hoặc nút **Bắt đầu** / **Chạy lại** theo hàng đợi tuần tự. Tự nhận diện vị trí & kích thước logo Gemini ✦ cố định cho cả clip bằng trung vị NCC qua 12 khung rải đều (bỏ 0.5 s đầu) theo bảng vị trí Veo/Flow (1080p, 720p, tự scale theo cạnh ngắn) + quét tinh cỡ `0.8–1.25×` theo gradient-NCC và tự hạ `gain` khi logo tối; điểm `< 0.35` tự bỏ qua (*Không thấy logo Gemini*). Vá *reverse alpha* (+ tuỳ chọn **Làm mịn viền**) trực tiếp trên mặt phẳng YUV (`NV12` / `I420`) chỉ trong ô vá (`bbox logo + 32 px`) theo đúng không gian màu nguồn (**BT.709**, **BT.601**, full/limited range, hoặc giữ nguyên không gắn thẻ màu nếu bản gốc untagged) – ngoài ô vá giữ nguyên byte YUV gốc, không lệch màu; định dạng 10-bit/RGBA tự fallback qua `RGBA → I420` BT.709 và báo trên thẻ; nguồn HDR (`PQ` / `HLG`) có cảnh báo rõ. Mã hoá **MP4 H.264 (AVC)** giữ đúng độ phân giải, FPS, thời lượng từng khung, bitrate ≥ bản gốc (tối thiểu 12 Mbps cho 1080p, keyframe mỗi 2 s). Bảo toàn đa luồng âm thanh: copy nguyên gói audio khi tương thích MP4 (AAC, MP3, Opus, FLAC…) hoặc tự chuyển mã sang AAC/Opus với codec không mux trực tiếp được (như Vorbis trong WebM); cảnh báo rõ nếu có luồng không giữ được. Xử lý streaming theo lô (~32 khung) trong Web Worker nên không phình RAM, có thanh tiến độ `khung x/y – còn ~N s`, nút **Huỷ** tức thì, nhịp tim 5 s + **watchdog 30 s** chống treo. Xong hiện thẻ `<video>` xem trước bản sạch, **contact sheet 8 mốc trước/sau zoom 3×** góc logo và nút tải `name-clean.mp4` (luôn render từ file gốc, không ghi đè). Yêu cầu Chrome/Edge hoặc Safari 17+ có WebCodecs.
+- Ảnh xuất **PNG** (mặc định), **JPG 95** (MozJPEG) hoặc **WEBP** (libwebp), tải lẻ hoặc **Tải tất cả (ZIP)**; video tải lẻ `.mp4` – tất cả đều thêm hậu tố `-clean`.
 - Xử lý chạy trong Web Worker; EXIF & GPS luôn bị xoá. *Chỉ dùng cho ảnh/video bạn tự tạo hoặc có quyền; công cụ chỉ xoá logo hiển thị, không xoá SynthID.*
 
 Tuỳ chọn được ghi nhớ cho lần mở sau.

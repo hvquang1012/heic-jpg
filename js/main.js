@@ -76,7 +76,7 @@ const TAB_COPY = {
   },
   unmark: {
     title: 'Xoá logo & watermark AI',
-    tagline: 'Tự nhận diện & gỡ sạch logo Gemini ✦ hoặc tô xoá chữ, chi tiết thừa ngay trên máy.',
+    tagline: 'Tự nhận diện & gỡ sạch logo Gemini ✦ trên ảnh, video Veo/Flow hoặc tô xoá chữ, chi tiết thừa ngay trên máy.',
   },
 };
 
@@ -184,7 +184,7 @@ function initAutoRun(allSpaces) {
     const on = e.target.checked;
     store.set(PREF('autorun'), on ? '1' : '0');
     syncChecks(on);
-    toast(on ? '⚡ Đã bật Tự động chạy khi thêm ảnh' : 'Đã tắt Tự động chạy');
+    toast(on ? '⚡ Đã bật Tự động chạy khi thêm file' : 'Đã tắt Tự động chạy');
     if (on) {
       const ws = allSpaces[activeTabName()];
       if (ws?.hasPending ? ws.hasPending() : ws?.items.some((i) => i.status === 'pending')) ws.run({ onlyPending: true });
@@ -196,6 +196,7 @@ function initAutoRun(allSpaces) {
 function initGlobalInput(allSpaces) {
   const overlay = $('#drop-overlay');
   const overlayTitle = $('#drop-overlay-title');
+  const overlaySub = $('#drop-overlay-sub');
   const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
   let dragDepth = 0;
 
@@ -209,7 +210,9 @@ function initGlobalInput(allSpaces) {
     if (document.querySelector('dialog[open]') || !hasFiles(e)) return;
     e.preventDefault();
     dragDepth++;
-    if (overlayTitle) overlayTitle.textContent = `Thả ảnh vào mục "${activeTabLabel()}"`;
+    const isUnmark = activeTabName() === 'unmark';
+    if (overlayTitle) overlayTitle.textContent = `Thả ${isUnmark ? 'ảnh / video' : 'ảnh'} vào mục "${activeTabLabel()}"`;
+    if (overlaySub) overlaySub.textContent = isUnmark ? 'Hỗ trợ thả nhiều ảnh, video Veo/Flow hoặc cả thư mục' : 'Hỗ trợ thả nhiều ảnh hoặc cả thư mục';
     overlay?.classList.remove('hidden');
   });
   window.addEventListener('dragover', (e) => {

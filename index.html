@@ -7,7 +7,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MD Studio</title>
   <meta name="apple-mobile-web-app-title" content="MD Studio">
-  <meta name="description" content="Chuyển HEIC, DNG sang JPG/PNG/WEBP/PDF và nén ảnh giữ độ nét – chạy 100% trên máy.">
+  <meta name="description" content="Chuyển HEIC, DNG sang JPG/PNG/WEBP/PDF, nén ảnh giữ độ nét và xoá logo/watermark Gemini ✦ trên ảnh &amp; video Veo/Flow – chạy 100% trên máy.">
   <link rel="icon" type="image/png" href="assets/favicon.png">
   <link rel="apple-touch-icon" href="assets/apple-touch-icon.png">
   <meta name="theme-color" content="#14532d" id="meta-theme-color">
@@ -35,7 +35,7 @@
     <div class="drop-overlay-box">
       <div class="drop-overlay-icon">📥</div>
       <b id="drop-overlay-title">Thả ảnh vào đây</b>
-      <span>Hỗ trợ thả nhiều ảnh hoặc cả thư mục</span>
+      <span id="drop-overlay-sub">Hỗ trợ thả nhiều ảnh hoặc cả thư mục</span>
     </div>
   </div>
   <header class="hero">
@@ -83,7 +83,7 @@
         <p id="hero-tagline">HEIC, DNG → JPG · PNG · WEBP · PDF, đóng logo Minh Đức &amp; đổi tên chuẩn SEO.</p>
       </div>
       <div class="stats" aria-label="Thống kê phiên làm việc">
-        <div class="stat"><b id="stat-count">0</b><span>Ảnh đã xử lý</span></div>
+        <div class="stat"><b id="stat-count">0</b><span>Ảnh / video đã xử lý</span></div>
         <div class="stat"><b id="stat-saved">0 KB</b><span>Dung lượng tiết kiệm</span></div>
         <div class="stat"><b id="stat-time">0s</b><span>Thời gian xử lý</span></div>
       </div>
@@ -273,17 +273,24 @@
       <aside class="options" id="unmark-options">
         <fieldset>
           <legend>Logo Gemini ✦</legend>
-          <label class="row">Phiên bản logo
+          <label class="row">Phiên bản logo (ảnh)
             <select id="u-profile" data-persist>
               <option value="auto">Tự động (V2 → V1)</option>
               <option value="v2">Gemini mới (V2 – 3.5+)</option>
               <option value="v1">Gemini cũ (V1)</option>
             </select>
           </label>
-          <label class="check"><input type="checkbox" id="u-smooth" checked data-persist> Làm mịn viền (ảnh đã nén)</label>
-          <label class="check"><input type="checkbox" id="u-ai-fix" checked data-persist> Vá viền sót bằng AI (khi đã có model)</label>
-          <label class="check"><input type="checkbox" id="u-force"> Ép xoá cả loạt (bỏ qua ngưỡng)</label>
+          <label class="check"><input type="checkbox" id="u-smooth" checked data-persist> Làm mịn viền (ảnh / video đã nén)</label>
+          <label class="check"><input type="checkbox" id="u-ai-fix" checked data-persist> Vá viền sót bằng AI (ảnh, khi đã có model)</label>
+          <label class="check"><input type="checkbox" id="u-force"> Ép xoá cả loạt ảnh (bỏ qua ngưỡng)</label>
           <p class="hint">Tự nhận diện logo góc phải dưới và khôi phục điểm ảnh gốc bằng reverse alpha blending.</p>
+        </fieldset>
+
+        <fieldset>
+          <legend>Video Veo / Flow</legend>
+          <div class="ai-badge">MP4 · MOV · WEBM → MP4 H.264</div>
+          <p class="hint">Tự nhận diện logo Gemini ✦ trên 12 khung và chỉ vá đúng ô logo trên mặt phẳng YUV gốc – giữ nguyên màu sắc, độ phân giải, FPS &amp; âm thanh.</p>
+          <p class="hint">Xem trước video sạch &amp; contact sheet 8 mốc phóng to 3× góc logo. Cần Chrome/Edge hoặc Safari 17+.</p>
         </fieldset>
 
         <fieldset>
@@ -296,7 +303,7 @@
         </fieldset>
 
         <fieldset>
-          <legend>Định dạng xuất</legend>
+          <legend>Định dạng xuất (ảnh)</legend>
           <div class="seg" data-name="u-format">
             <label><input type="radio" name="u-format" value="image/png" checked><span>PNG</span></label>
             <label><input type="radio" name="u-format" value="image/jpeg"><span>JPG</span></label>
@@ -305,7 +312,7 @@
           <label class="row"><span>Chất lượng <output id="u-quality-val">95</output></span>
             <input type="range" id="u-quality" min="60" max="100" value="95" data-persist>
           </label>
-          <p class="hint">PNG giữ nguyên 100% pixel ngoài vùng logo; JPG/WEBP sẽ nén lại cả ảnh.</p>
+          <p class="hint">PNG giữ nguyên 100% pixel ngoài vùng logo; JPG/WEBP sẽ nén lại cả ảnh. Video luôn xuất MP4 (H.264).</p>
         </fieldset>
         <p class="hint">Chỉ dùng cho ảnh/video bạn tự tạo hoặc có quyền. Công cụ chỉ xoá logo hiển thị, không xoá SynthID. EXIF &amp; vị trí GPS luôn được xoá.</p>
       </aside>

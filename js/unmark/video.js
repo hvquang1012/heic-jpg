@@ -18,7 +18,11 @@ class VideoUnmarkController {
     this.ws = ws; this.getOptions = getOptions;
     this.items = []; this.queue = []; this.cards = new Map(); this.nextId = 1; this.busy = false;
     this.worker = null; this.active = null; this.activeResolve = null; this.cancelTimer = null; this.watchdog = null;
-    $('.dz-accept', ws.root).textContent = 'Hỗ trợ ảnh (PNG, JPG, WEBP, HEIC, DNG) & video Veo/Flow (MP4, MOV, WEBM) – tự xoá logo Gemini ✦ hoặc tô tay AI';
+    $('.dz-title', ws.root).textContent = 'Kéo thả ảnh, video hoặc thư mục vào đây';
+    $('.dz-accept', ws.root).textContent = 'Hỗ trợ ảnh (PNG, JPG, WEBP, HEIC, DNG) & video Veo/Flow (MP4, MOV, WEBM) – tự gỡ logo Gemini ✦ hoặc tô tay AI trên ảnh';
+    $('.pick-files', ws.root).textContent = 'Chọn ảnh / video';
+    $('.autorun-pill span', ws.root).textContent = '⚡ Tự động chạy ngay khi thả ảnh / video';
+    $('.autorun-pill', ws.root).title = $('.autorun-inline', ws.root).title = 'Tự động xử lý ngay khi thêm ảnh hoặc video mới';
     this.list = Object.assign(document.createElement('div'), { className: 'video-list' });
     ws.root.insertBefore(this.list, ws.list);
     // TODO(Bước 3b): tô tay vùng logo cho video & áp cùng mask cho loạt video cùng độ phân giải
